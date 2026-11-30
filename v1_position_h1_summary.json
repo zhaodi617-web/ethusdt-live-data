@@ -1,17 +1,17 @@
 {
   "model": "v1_position_h1_shadow_v0",
-  "generated_at_utc": "2026-11-30T11:11:44.193270+00:00",
+  "generated_at_utc": "2026-11-30T11:16:41.878704+00:00",
   "prospective_down_signals": 119,
   "new_signals": 0,
-  "verified_signals": 118,
-  "new_verifications": 0,
+  "verified_signals": 119,
+  "new_verifications": 1,
   "by_zone": {
     "BOTTOM_20": {
       "hits": 11,
-      "misses": 17,
+      "misses": 18,
       "flats": 0,
-      "n_directional": 28,
-      "hit_rate_pct": 39.29
+      "n_directional": 29,
+      "hit_rate_pct": 37.93
     },
     "MIDDLE_20_50": {
       "hits": 24,
@@ -30,10 +30,10 @@
   },
   "would_filter": {
     "hits": 11,
-    "misses": 17,
+    "misses": 18,
     "flats": 0,
-    "n_directional": 28,
-    "hit_rate_pct": 39.29
+    "n_directional": 29,
+    "hit_rate_pct": 37.93
   },
   "would_keep": {
     "hits": 43,
@@ -42,7 +42,7 @@
     "n_directional": 83,
     "hit_rate_pct": 51.81
   },
-  "errors_avoided_if_filtered": 17,
+  "errors_avoided_if_filtered": 18,
   "correct_signals_missed_if_filtered": 11,
   "warning": "Fixed research hypothesis, not a trade signal. Original V1 60m verification is lagged. No fills or net PnL."
 }
