@@ -52,6 +52,7 @@ jobs:
           from cg_direction_telegram import send_message
 
           VERSION = 'cg2_alert_1.0'
+          POSITION_VERSION = 'early_position_1.0'
           M15, M30, HOUR = 900000, 1800000, 3600000
           NOW = int(time.time()*1000)
           root = Path('private-storage')
@@ -93,6 +94,21 @@ jobs:
                   return 'EARLY',d
               return 'NEUTRAL',0
 
+          # Notification-only position filter. Freeze the historical experiment:
+          # background = close at E-1h / close at E-4h - 1,
+          # where E is the latest completed 15m boundary at prediction time.
+          # Require 17 contiguous confirmed closes, never use a later close.
+          def position_filter(calc, d, bars):
+              end=calc//M15*M15
+              times=[end-i*M15 for i in range(17)]
+              if d not in (-1,1) or any(num(bars.get(t))<=0 for t in times):
+                  return dict(decision='MISSING_BACKGROUND',background_return_pct=None,
+                              background_start_ms=end-4*HOUR,background_end_ms=end-HOUR)
+              bg=bars[end-HOUR]/bars[end-4*HOUR]-1
+              decision='PASS' if d*bg<0 else ('FLAT_BACKGROUND' if bg==0 else 'SAME_DIRECTION')
+              return dict(decision=decision,background_return_pct=bg*100,
+                          background_start_ms=end-4*HOUR,background_end_ms=end-HOUR)
+
           sample={'rule_version':'1.2','reason':'COUNTEREVIDENCE_GATE',
                   'signal':'UNCERTAIN','advanced_features':{'spot_imbalance':-.1,
                   'spot_imbalance_change':-.04,'futures_imbalance':-.01},
@@ -102,6 +118,13 @@ jobs:
           assert classify({**sample,'signal':'CG_V2_UP'})==('CONFIRMED',1)
           assert classify({**sample,'advanced_features':{**sample['advanced_features'],
                            'futures_imbalance':.1}})==('NEUTRAL',0)
+          test_end=100*M15
+          test_bars={test_end-i*M15:100+i for i in range(17)}
+          assert position_filter(test_end+1234,1,test_bars)['decision']=='PASS'
+          assert position_filter(test_end+1234,-1,test_bars)['decision']=='SAME_DIRECTION'
+          assert position_filter(test_end+1234,-1,{t:100 for t in test_bars})['decision']=='FLAT_BACKGROUND'
+          assert position_filter(test_end+1234,1,{})['decision']=='MISSING_BACKGROUND'
+          assert position_filter(test_end+1234,1,{**test_bars,test_end+M15:9999})==position_filter(test_end+1234,1,test_bars)
 
           def stamp(t):
               return datetime.fromtimestamp(t/1000,timezone.utc).strftime('%m-%d %H:%M UTC')
@@ -143,6 +166,19 @@ jobs:
                  row.get('model_inputs_usable') is True and
                  row.get('simulation_only') is True)
 
+          # Load confirmed price data before making a new delivery decision.
+          data=json.loads(Path('okx_candles.json').read_text())
+          assert data['exchange']=='OKX' and data['symbol']=='ETH-USDT-SWAP'
+          bars={}
+          for b in read(Path('v3_archive_15m.jsonl'))+data['candles_15m']:
+              end=int(b['time'])+M15
+              price=num(b['close'])
+              if b.get('confirmed') is not True or end>NOW or price<=0:
+                  continue
+              if end in bars:
+                  assert bars[end]==price
+              bars[end]=price
+
           if fresh and level!='INVALID' and t>state['last_observed']:
               if level=='NEUTRAL':
                   state['neutral_count']+=1
@@ -155,27 +191,25 @@ jobs:
                            (level=='CONFIRMED' and state['last_level']!='CONFIRMED'))
                   key=f'{period}:{d}:{level}'
                   if changed and not any(e['id']==key for e in state['events']):
-                      state['events'].append(dict(id=key,observed_at_ms=t,
+                      event=dict(id=key,observed_at_ms=t,
                           target_time_ms=target,price=num(c['reference_price']),
                           direction=d,level=level,formal=bool(row.get('formal_prediction_written')),
-                          delivery='PENDING',result=None,result_delivery='PENDING'))
+                          delivery='PENDING',result=None,result_delivery='PENDING')
+                      if level=='EARLY':
+                          pos=position_filter(calc,d,bars)
+                          event['position_filter_version']=POSITION_VERSION
+                          event['position_filter']=pos
+                          if pos['decision']!='PASS':
+                              event['delivery']='FILTERED'
+                              event['result_delivery']='FILTERED'
+                          print('CG2 EARLY position:',pos['decision'],key)
+                      state['events'].append(event)
                   if changed:
                       state['last_direction']=d
                       state['last_level']=level
               state['last_observed']=t
           save()
 
-          data=json.loads(Path('okx_candles.json').read_text())
-          assert data['exchange']=='OKX' and data['symbol']=='ETH-USDT-SWAP'
-          bars={}
-          for b in read(Path('v3_archive_15m.jsonl'))+data['candles_15m']:
-              end=int(b['time'])+M15
-              price=num(b['close'])
-              if b.get('confirmed') is not True or end>NOW or price<=0:
-                  continue
-              if end in bars:
-                  assert bars[end]==price
-              bars[end]=price
           errors=0
           if os.environ.get('TEST_MESSAGE','').lower()=='true':
               send_message('【Observer Ladder｜CG2 系统测试】\n通知连接正常。此消息不是预测。')
@@ -189,6 +223,9 @@ jobs:
                       detail=('现货资金流加速，价格同向，合约资金流未反向。原规则尚未确认。'
                               if e['level']=='EARLY' else
                               ('原CG2正式预测通过。' if e['formal'] else '动态观察通过原规则，非每小时正式预测。'))
+                      if e.get('position_filter_version')==POSITION_VERSION:
+                          title='EARLY｜位置性预警'
+                          detail+='\n背景趋势：'+format(e['position_filter']['background_return_pct'],'+.4f')+'%（此前独立3小时）\n背景与当前预警反向，位置性筛选通过。'
                       msg='\n'.join([f'【Observer Ladder｜CG2 {title}】',
                           '编号：CG2-'+str(e['observed_at_ms']),
                           '方向：'+label(e['direction']),
@@ -219,7 +256,8 @@ jobs:
                       e['result_delivery']='EXPIRED'
                   else:
                       try:
-                          send_message('\n'.join(['【Observer Ladder｜CG2 核验】',
+                          title='【Observer Ladder｜CG2 EARLY 位置性核验】' if e.get('position_filter_version')==POSITION_VERSION else '【Observer Ladder｜CG2 核验】'
+                          send_message('\n'.join([title,
                               '编号：CG2-'+str(e['observed_at_ms']),
                               '结果：'+e['result'],
                               f"核验价：{e['result_price']:.2f} USDT",
@@ -233,6 +271,14 @@ jobs:
           print('Research events:',len(state['events']))
           print('Sent:',sum(e['delivery']=='SENT' for e in state['events']))
           print('Verified:',sum(e['result'] is not None for e in state['events']))
+          new_events=[e for e in state['events'] if e.get('position_filter_version')==POSITION_VERSION]
+          for decision in ('PASS','SAME_DIRECTION','FLAT_BACKGROUND','MISSING_BACKGROUND'):
+              group=[e for e in new_events if e['position_filter']['decision']==decision]
+              hits=sum(e['result']=='HIT' for e in group)
+              misses=sum(e['result']=='MISS' for e in group)
+              flats=sum(e['result']=='FLAT' for e in group)
+              pending=sum(e['result'] is None for e in group)
+              print('Position prospective:',decision,'total=',len(group),'HIT=',hits,'MISS=',misses,'FLAT=',flats,'PENDING=',pending,'rate=',round(100*hits/(hits+misses),2) if hits+misses else None)
           if errors:
               raise RuntimeError('CG2 notification delivery failed')
           PY
