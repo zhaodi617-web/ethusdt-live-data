@@ -52,7 +52,38 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python3 telegram_alert.py
+        run: |
+          python3 - <<'PY'
+          import json
+          import subprocess
+          from pathlib import Path
+
+          latest = Path('observer_early_latest.json')
+          state = Path('telegram_last_sent.json')
+          p = json.loads(latest.read_text(encoding='utf-8'))
+          signal, score = p.get('signal'), p.get('score')
+
+          if not ((signal == 'EARLY_UP' and score == 3) or
+                  (signal == 'EARLY_DOWN' and score == -3)):
+              print('V1 alert suppressed: score is not +/-3')
+          else:
+              old = json.loads(state.read_text(encoding='utf-8')) if state.exists() else {}
+              sent = {str(x) for x in old.get('sent_prediction_ids', [])}
+              if old.get('prediction_id') is not None:
+                  sent.add(str(old['prediction_id']))
+              pid = str(p['prediction_time'])
+              if pid in sent:
+                  print('V1 alert already sent:', pid)
+              else:
+                  subprocess.run(['python3', 'telegram_alert.py'], check=True)
+                  new = json.loads(state.read_text(encoding='utf-8')) if state.exists() else {}
+                  if str(new.get('prediction_id')) == pid:
+                      sent.add(pid)
+                      new['sent_prediction_ids'] = sorted(sent)
+                      state.write_text(json.dumps(new, indent=2), encoding='utf-8')
+                  else:
+                      print('V1 alert not sent; no delivered ID recorded')
+          PY
 
       - name: Send new Observer verification results
         continue-on-error: true
@@ -66,79 +97,66 @@ jobs:
           import subprocess
           import urllib.parse
           import urllib.request
+          from pathlib import Path
           from datetime import datetime, timedelta, timezone
 
           diff = subprocess.run(
-              [
-                  'git',
-                  'diff',
-                  '--unified=0',
-                  '--',
-                  'observer_verifications.jsonl'
-              ],
-              capture_output=True,
-              text=True,
-              check=True
+              ['git', 'diff', '--unified=0', '--', 'observer_verifications.jsonl'],
+              capture_output=True, text=True, check=True
           ).stdout
 
+          original = {}
+          for line in Path('observer_early_predictions.jsonl').read_text(encoding='utf-8').splitlines():
+              if line.strip():
+                  p = json.loads(line)
+                  original[str(p['prediction_time'])] = p
+
+          state = Path('telegram_last_sent.json')
+          sent_state = json.loads(state.read_text(encoding='utf-8')) if state.exists() else {}
+          sent_ids = {str(x) for x in sent_state.get('sent_prediction_ids', [])}
+          if sent_state.get('prediction_id') is not None:
+              sent_ids.add(str(sent_state['prediction_id']))
+
           records = []
-
           for line in diff.splitlines():
-              if line.startswith('+') and not line.startswith('+++'):
-                  try:
-                      record = json.loads(line[1:])
-                  except json.JSONDecodeError:
-                      continue
-
-                  if record.get('result') in ('HIT', 'MISS', 'FLAT'):
-                      records.append(record)
+              if not line.startswith('+') or line.startswith('+++'):
+                  continue
+              try:
+                  r = json.loads(line[1:])
+              except json.JSONDecodeError:
+                  continue
+              if r.get('result') not in ('HIT', 'MISS', 'FLAT'):
+                  continue
+              pid = str(r['prediction_time'])
+              p = original.get(pid, {})
+              signal, score = p.get('signal'), p.get('score')
+              if pid not in sent_ids or signal != r.get('signal'):
+                  continue
+              if ((signal == 'EARLY_UP' and score == 3) or
+                  (signal == 'EARLY_DOWN' and score == -3)):
+                  records.append(r)
 
           if not records:
-              print('No newly verified directional results')
+              print('No newly verified +/-3 delivered V1 alerts')
           else:
               token = os.environ['TELEGRAM_BOT_TOKEN']
               chat_id = os.environ['TELEGRAM_CHAT_ID']
-
-              labels = {
-                  'HIT': '预测正确 HIT',
-                  'MISS': '预测错误 MISS',
-                  'FLAT': '价格变化较小 FLAT'
-              }
-
-              directions = {
-                  'EARLY_UP': '偏上涨 EARLY_UP',
-                  'EARLY_DOWN': '偏下跌 EARLY_DOWN'
-              }
-
+              labels = {'HIT': '预测正确 HIT', 'MISS': '预测错误 MISS', 'FLAT': '价格变化较小 FLAT'}
+              directions = {'EARLY_UP': '偏上涨 EARLY_UP', 'EARLY_DOWN': '偏下跌 EARLY_DOWN'}
               for r in records:
                   prediction_id = str(r['prediction_time'])
-
                   prediction_time = datetime.fromtimestamp(
                       r['prediction_time'] / 1000,
                       timezone(timedelta(hours=6, minutes=30))
                   ).strftime('%Y-%m-%d %H:%M:%S') + ' (UTC+06:30)'
-
                   verification_time = datetime.fromtimestamp(
                       r['verification_time'] / 1000,
                       timezone(timedelta(hours=6, minutes=30))
                   ).strftime('%Y-%m-%d %H:%M:%S') + ' (UTC+06:30)'
-
-                  result_label = labels.get(
-                      r['result'],
-                      r['result']
-                  )
-
-                  direction_label = directions.get(
-                      r['signal'],
-                      r['signal']
-                  )
-
-                  title = {
-                      'HIT': '✅【V1｜命中 HIT】',
-                      'MISS': '❌【V1｜失败 MISS】',
-                      'FLAT': '⚪【V1｜平局 FLAT】'
-                  }[r['result']]
-
+                  result_label = labels.get(r['result'], r['result'])
+                  direction_label = directions.get(r['signal'], r['signal'])
+                  title = {'HIT': '✅【V1｜命中 HIT】', 'MISS': '❌【V1｜失败 MISS】', 'FLAT': '⚪【V1｜平局 FLAT】'}[r['result']]
+                  score = original[prediction_id]['score']
                   message = (
                       f'{title}\n\n'
                       f"预测编号：{prediction_id}\n"
@@ -146,40 +164,21 @@ jobs:
                       f"验证时间：{verification_time}\n"
                       f"验证结果：{result_label}\n"
                       f"原预测方向：{direction_label}\n"
+                      f"原模型评分：{score:+d}\n"
                       f"原参考价格：{r['reference_price']} USDT\n"
                       f"实际验证价格：{r['verification_price']} USDT\n"
                       f"实际价格变化：{r['return_pct']:+.3f}%\n\n"
-                      '说明：仅验证价格方向，'
-                      '不代表真实交易盈亏。'
+                      '说明：仅验证价格方向，不代表真实交易盈亏。'
                   )
-
-                  data = urllib.parse.urlencode({
-                      'chat_id': chat_id,
-                      'text': message
-                  }).encode('utf-8')
-
+                  data = urllib.parse.urlencode({'chat_id': chat_id, 'text': message}).encode('utf-8')
                   request = urllib.request.Request(
-                      f'https://api.telegram.org/bot{token}/sendMessage',
-                      data=data,
-                      method='POST'
+                      f'https://api.telegram.org/bot{token}/sendMessage', data=data, method='POST'
                   )
-
-                  with urllib.request.urlopen(
-                      request,
-                      timeout=20
-                  ) as response:
+                  with urllib.request.urlopen(request, timeout=20) as response:
                       result = json.load(response)
-
                   if not result.get('ok'):
-                      raise RuntimeError(
-                          'Telegram result delivery failed'
-                      )
-
-                  print(
-                      'Verification sent:',
-                      prediction_id,
-                      r['result']
-                  )
+                      raise RuntimeError('Telegram result delivery failed')
+                  print('Verification sent:', prediction_id, r['result'])
           PY
 
       - name: Generate Observer V2 paper analysis
