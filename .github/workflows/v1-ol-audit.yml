@@ -1,0 +1,241 @@
+name: Observer V1 OL Audit (Shadow)
+
+on:
+  workflow_run:
+    workflows: ["Update OKX ETH Price"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: observer-v1-ol-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Capture and evaluate isolated forward-only audit
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, time, math
+          from pathlib import Path
+          from collections import Counter
+
+          VERSION = 'v1_ol_audit_1.0_frozen'
+          RULE = '1.0_restored_2026_11_24'
+          MIN, SLOT, BAR, HOUR = 60000, 300000, 900000, 3600000
+          HORIZONS = (5, 10, 15, 30, 60)
+          F = Path('research/v1_ol_audit/state.json')
+          now = int(time.time() * 1000)
+
+          def load(p):
+              return json.loads(Path(p).read_text(encoding='utf-8'))
+
+          def lines(p):
+              return [json.loads(s) for s in Path(p).read_text(encoding='utf-8').splitlines() if s.strip()]
+
+          def sign(x):
+              return (x > 0) - (x < 0)
+
+          def outcome(v):
+              return 'FLAT' if abs(v) <= .0005 else 'HIT' if v > 0 else 'MISS'
+
+          def count(values):
+              c = Counter(outcome(v) for v in values if v is not None)
+              n = c['HIT'] + c['MISS']
+              return dict(hits=c['HIT'], misses=c['MISS'], flats=c['FLAT'],
+                          missing=sum(v is None for v in values),
+                          rate_pct=round(100*c['HIT']/n, 2) if n else None)
+
+          def gate(s, short, volume):
+              # Fixed exploratory rules; NOT production filters.
+              return s == 3 or (s == -3 and short <= .0005 and volume < 2)
+
+          assert gate(3, -.001, 3) and gate(-3, 0, 1.9)
+          assert not gate(-3, .001, 1.5) and not gate(-3, 0, 2)
+          assert outcome(-.0005) == 'FLAT' and outcome(.001) == 'HIT'
+
+          if F.exists():
+              state = load(F)
+              if state['version'] != VERSION:
+                  raise RuntimeError('Unexpected protocol version')
+          else:
+              state = dict(version=VERSION, activated_at=now, capture_until=now+7*24*HOUR,
+                           simulation_only=True, telegram_enabled=False, live_order_allowed=False,
+                           observations=[], events=[], last_seen=0, skips={}, summary={})
+          before = json.dumps(state, sort_keys=True)
+          obs = lines('v1_lifecycle_observations.jsonl')[-1]
+          t = int(obs['observed_at_ms'])
+          rows, events = state['observations'], state['events']
+          bars = load('okx_candles.json')
+          if bars.get('exchange') != 'OKX' or bars.get('symbol') != 'ETH-USDT-SWAP':
+              raise RuntimeError('Wrong candle source')
+          m = {int(x['time'])+BAR: float(x['close']) for x in bars['candles_15m']
+               if x.get('confirmed') is True and int(x['time'])+BAR <= now}
+          archive = {int(x['time'])+BAR: float(x['close']) for x in lines('v3_archive_15m.jsonl')
+                     if x.get('confirmed') is True and int(x['time'])+BAR <= now}
+          archive.update(m)
+
+          def capture():
+              p = obs['candidate']
+              if not 0 <= now-t <= 10*MIN:
+                  return 'stale_observation'
+              if not obs.get('timestamps_valid') or obs.get('simulation_only') is not True:
+                  return 'invalid_timestamps_or_mode'
+              if p.get('rule_version') != RULE or p.get('exchange') != 'OKX' or p.get('symbol') != 'ETH-USDT-SWAP':
+                  return 'invalid_identity'
+              if p.get('prediction_time') != t or p.get('target_time') != t+HOUR:
+                  return 'invalid_prediction_time'
+              if not 0 <= t-int(obs['ticker_time_ms']) <= 15*MIN:
+                  return 'stale_quote'
+              l = int(obs['last_15m_close_ms'])
+              if not 0 <= t-l < BAR or l not in m or l-BAR not in m:
+                  return 'missing_or_stale_15m'
+              if min(m[l],m[l-BAR],float(p['reference_price'])) <= 0:
+                  return 'invalid_price'
+              if any(obs.get(k) is not None and int(obs[k])>t for k in ('oi_time_ms','previous_oi_time_ms')):
+                  return 'future_oi'
+              if rows and t//SLOT <= rows[-1]['time']//SLOT:
+                  return 'duplicate_slot'
+              s = int(p['score'])
+              if s not in range(-3,4):
+                  return 'invalid_score'
+              price, volume = float(p['reference_price']), float(p['volume_ratio'])
+              support, resistance = float(p['support']), float(p['resistance'])
+              short = m[l]/m[l-BAR]-1
+              if not all(math.isfinite(v) for v in (price,volume,support,resistance,short)):
+                  return 'invalid_numeric'
+              row = dict(time=t, price=price, score=s, short=short, volume=volume,
+                         oi=p.get('oi_change'), anchor=obs.get('anchor_prediction_time_ms'),
+                         formal=obs.get('formal_prediction_written') is True,
+                         position=(price-support)/(resistance-support) if resistance>support else None)
+              rows.append(row)
+              # Only compare anchors captured from their formal start; no backfill.
+              anchor = row['anchor']
+              eligible = anchor is not None and any(z['formal'] and z['time']==anchor for z in rows)
+              if eligible and abs(s)==3 and not any(e['anchor']==anchor and e['score']==s for e in events):
+                  events.append(dict(id=f'{anchor}:{s}', anchor=anchor, time=t, target=t+HOUR,
+                                     price=price, score=s, formal=row['formal'],
+                                     gate=gate(s,short,volume), pullback_up=s==3 and short<-.0005,
+                                     short=short, volume=volume, position=row['position'],
+                                     samples={}, status='PENDING'))
+              return 'captured'
+
+          if state['activated_at'] <= t < state['capture_until'] and t > state['last_seen']:
+              status = capture()
+              state['last_seen'] = t
+              if status != 'captured':
+                  state['skips'][status] = state['skips'].get(status,0)+1
+              print('Capture:', status)
+          # Collect prices during the final 60m follow-up as well, but no new events.
+          elif state['capture_until'] <= t <= state['capture_until']+HOUR+MIN and t > state['last_seen']:
+              old_count = len(events)
+              status = capture()
+              del events[old_count:]
+              state['last_seen'] = t
+              if status != 'captured':
+                  state['skips'][status] = state['skips'].get(status,0)+1
+
+          for e in events:
+              if e['status'] != 'PENDING':
+                  continue
+              d = sign(e['score'])
+              path = [r for r in rows if e['time'] < r['time'] <= e['target']]
+              def ret(r):
+                  return d*(r['price']/e['price']-1)
+              for h in HORIZONS:
+                  key = str(h)
+                  aim = e['time']+h*MIN
+                  # Use nearest captured point within +/-1min, reported as sampled.
+                  # This may be up to one minute after the nominal horizon.
+                  if key not in e['samples'] and now >= aim+MIN:
+                      choices = [r for r in rows if r['time']>e['time'] and abs(r['time']-aim)<=MIN]
+                      if choices:
+                          r = min(choices,key=lambda x:abs(x['time']-aim))
+                          e['samples'][key] = dict(time=r['time'], signed_return=ret(r))
+                      elif now>=aim+15*MIN:
+                          e['samples'][key] = None
+              for name, predicate in (
+                  ('score_withdraw',lambda r:d*r['score']<2),
+                  ('price_baseline',lambda r:ret(r)<=-.001)):
+                  if name not in e:
+                      r=next((r for r in path if predicate(r)),None)
+                      if r:
+                          e[name]=dict(time=r['time'], price=r['price'], signed_return=ret(r))
+              target = ((e['target']+BAR-1)//BAR)*BAR
+              if now>=target+15*MIN and all(str(h) in e['samples'] for h in HORIZONS):
+                  if target in archive:
+                      end=archive[target]
+                      e.update(status='VERIFIED', endpoint_time=target, endpoint_price=end,
+                               signed_return=d*(end/e['price']-1),
+                               sampled_mfe=max([0]+[ret(r) for r in path]),
+                               sampled_mae=max([0]+[-ret(r) for r in path]),
+                               sample_count=len(path))
+                      for name in ('score_withdraw','price_baseline'):
+                          if name in e:
+                              e[name]['remaining_signed_return']=d*(end/e[name]['price']-1)
+                  elif now>=target+24*HOUR:
+                      e['status']='MISSING_ENDPOINT'
+
+          def summarize(group):
+              v=[e for e in group if e['status']=='VERIFIED']
+              return dict(events=len(group), verified=len(v), pending=sum(e['status']=='PENDING' for e in group),
+                          missing_endpoint=sum(e['status']=='MISSING_ENDPOINT' for e in group),
+                          endpoint=count([e['signed_return'] for e in v]),
+                          horizons={str(h):count([None if e['samples'].get(str(h)) is None else e['samples'][str(h)]['signed_return'] for e in v]) for h in HORIZONS},
+                          sampled_favorable_01=sum(e['sampled_mfe']>=.001 for e in v),
+                          sampled_favorable_03=sum(e['sampled_mfe']>=.003 for e in v),
+                          endpoint_miss_with_favorable_01=sum(e['signed_return']<-.0005 and e['sampled_mfe']>=.001 for e in v))
+
+          def withdrawals(group, name):
+              v=[e for e in group if e['status']=='VERIFIED' and name in e]
+              mins=sorted((e[name]['time']-e['time'])/MIN for e in v)
+              return dict(alerts=len(v), original_miss=sum(e['signed_return']<-.0005 for e in v),
+                          original_hit=sum(e['signed_return']>.0005 for e in v),
+                          remaining_adverse=sum(e[name]['remaining_signed_return']<-.0005 for e in v),
+                          remaining_favorable=sum(e[name]['remaining_signed_return']>.0005 for e in v),
+                          before_adverse_01=sum(e[name]['signed_return']>-.001 for e in v),
+                          median_minutes=(mins[(len(mins)-1)//2]+mins[len(mins)//2])/2 if mins else None)
+
+          groups={'A_formal': [e for e in events if e['formal']], 'B_dynamic_first':events,
+                  'C_filtered':[e for e in events if e['gate']],
+                  'C_rejected':[e for e in events if not e['gate']],
+                  'pullback_up_exploratory':[e for e in events if e['pullback_up']]}
+          state['summary']={'observations':len(rows),'events':len(events),
+                            'groups':{k:{'all':summarize(g),'up':summarize([e for e in g if e['score']>0]),'down':summarize([e for e in g if e['score']<0])} for k,g in groups.items()},
+                            'D_withdrawal_on_C':{name:{'up':withdrawals([e for e in groups['C_filtered'] if e['score']>0],name),'down':withdrawals([e for e in groups['C_filtered'] if e['score']<0],name)} for name in ('score_withdraw','price_baseline')},
+                            'warning':'Forward-only; event windows may overlap; no change to original scores, no fills or PnL. Five-minute sampled path misses intraperiod extremes. Endpoint uses next confirmed 15m close; withdrawal is separate from HIT/MISS.'}
+          if not F.exists() or before != json.dumps(state,sort_keys=True):
+              F.parent.mkdir(parents=True,exist_ok=True)
+              F.write_text(json.dumps(state,separators=(',',':'),allow_nan=False)+'\n',encoding='utf-8')
+          print('V1-OL shadow:',len(rows),'observations,',len(events),'events')
+          PY
+      - name: Save isolated audit state only
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add research/v1_ol_audit/state.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Record V1 OL forward audit"
+          for attempt in $(seq 1 12); do
+            git fetch origin main
+            if ! git rebase origin/main; then
+              git rebase --abort || true
+              exit 1
+            fi
+            if git push origin HEAD:main; then exit 0; fi
+            sleep 2
+          done
+          exit 1
