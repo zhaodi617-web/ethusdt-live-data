@@ -48,7 +48,7 @@ jobs:
           python3 - <<'PY'
           import json, math, os, time
           from pathlib import Path
-          from datetime import datetime, timezone
+          from datetime import datetime, timezone, timedelta
           from cg_direction_telegram import send_message
 
           VERSION = 'cg2_alert_1.0'
@@ -122,12 +122,12 @@ jobs:
           test_bars={test_end-i*M15:100+i for i in range(17)}
           assert position_filter(test_end+1234,1,test_bars)['decision']=='PASS'
           assert position_filter(test_end+1234,-1,test_bars)['decision']=='SAME_DIRECTION'
-          assert position_filter(test_end+1234,-1,{t:100 for t in test_bars})['decision']=='FLAT_BACKGROUND'
+          assert position_filter(test_end+1234,1,{t:100 for t in test_bars})['decision']=='FLAT_BACKGROUND'
           assert position_filter(test_end+1234,1,{})['decision']=='MISSING_BACKGROUND'
           assert position_filter(test_end+1234,1,{**test_bars,test_end+M15:9999})==position_filter(test_end+1234,1,test_bars)
 
           def stamp(t):
-              return datetime.fromtimestamp(t/1000,timezone.utc).strftime('%m-%d %H:%M UTC')
+              return datetime.fromtimestamp(t/1000,timezone(timedelta(hours=6,minutes=30))).strftime('%m-%d %H:%M:%S (UTC+06:30)')
 
           def label(d):
               return '偏上涨' if d==1 else '偏下跌'
@@ -219,19 +219,19 @@ jobs:
                   if NOW-e['observed_at_ms']>600000 or NOW>=e['target_time_ms']:
                       e['delivery']='EXPIRED'
                   else:
-                      title='方向预警' if e['level']=='EARLY' else '规则确认'
+                      title=('🟢' if e['direction']==1 else '🔴')+'【CG2 '+e['level']+'｜'+('上涨' if e['direction']==1 else '下跌')+('预警' if e['level']=='EARLY' else '确认')+'】'
                       detail=('现货资金流加速，价格同向，合约资金流未反向。原规则尚未确认。'
                               if e['level']=='EARLY' else
                               ('原CG2正式预测通过。' if e['formal'] else '动态观察通过原规则，非每小时正式预测。'))
                       if e.get('position_filter_version')==POSITION_VERSION:
-                          title='EARLY｜位置性预警'
                           detail+='\n背景趋势：'+format(e['position_filter']['background_return_pct'],'+.4f')+'%（此前独立3小时）\n背景与当前预警反向，位置性筛选通过。'
-                      msg='\n'.join([f'【Observer Ladder｜CG2 {title}】',
+                      msg='\n'.join([title,
                           '编号：CG2-'+str(e['observed_at_ms']),
                           '方向：'+label(e['direction']),
                           f"参考价：{e['price']:.2f} USDT（OKX）",
-                          '观察：'+stamp(e['observed_at_ms']),
-                          '目标：'+stamp(e['target_time_ms']),detail,
+                          '预测观察：'+stamp(e['observed_at_ms']),
+                          '目标时间：'+stamp(e['target_time_ms']),
+                          '核验：60分钟目标后首个确认15分钟收盘，可能延后不足15分钟。',detail,
                           '实验性研究信号；不是交易指令。'])
                       try:
                           send_message(msg)
@@ -256,11 +256,20 @@ jobs:
                       e['result_delivery']='EXPIRED'
                   else:
                       try:
-                          title='【Observer Ladder｜CG2 EARLY 位置性核验】' if e.get('position_filter_version')==POSITION_VERSION else '【Observer Ladder｜CG2 核验】'
+                          result_label={'HIT':'✅','MISS':'❌','FLAT':'⚪'}[e['result']]
+                          result_text={'HIT':'命中 HIT','MISS':'失败 MISS','FLAT':'中性 FLAT'}[e['result']]
+                          title=result_label+'【CG2 '+e['level']+'｜60分钟核验 '+result_text+'】'
                           send_message('\n'.join([title,
                               '编号：CG2-'+str(e['observed_at_ms']),
-                              '结果：'+e['result'],
-                              f"核验价：{e['result_price']:.2f} USDT",
+                              '原预测方向：'+('🟢 ' if e['direction']==1 else '🔴 ')+label(e['direction']),
+                              '预测观察：'+stamp(e['observed_at_ms']),
+                              '目标时间：'+stamp(e['target_time_ms']),
+                              '实际取价：'+stamp(e['result_time_ms']),
+                              '程序核验：'+stamp(e['verified_at_ms']),
+                              f"取价延后：{(e['result_time_ms']-e['target_time_ms'])/60000:.2f}分钟",
+                              f"原参考价：{e['price']:.2f} USDT（OKX）",
+                              f"核验价：{e['result_price']:.2f} USDT（OKX）",
+                              '结果：'+result_text,
                               f"价格变化：{e['change_pct']:+.3f}%",
                               '仅核验方向，不代表交易收益。']))
                           e['result_delivery']='SENT'
