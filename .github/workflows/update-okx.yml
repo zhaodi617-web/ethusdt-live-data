@@ -95,90 +95,139 @@ jobs:
           import json
           import os
           import subprocess
+          import time
           import urllib.parse
           import urllib.request
           from pathlib import Path
           from datetime import datetime, timedelta, timezone
 
-          diff = subprocess.run(
-              ['git', 'diff', '--unified=0', '--', 'observer_verifications.jsonl'],
-              capture_output=True, text=True, check=True
-          ).stdout
+          # Notification-only delivery ledger. Never modify model results.
+          ledger_path = Path('v1_verification_delivery.json')
+          results_path = Path('observer_verifications.jsonl')
+          now = int(time.time() * 1000)
+          retry_window_ms = 24 * 60 * 60 * 1000
+          tz = timezone(timedelta(hours=6, minutes=30))
 
-          original = {}
-          for line in Path('observer_early_predictions.jsonl').read_text(encoding='utf-8').splitlines():
-              if line.strip():
-                  p = json.loads(line)
-                  original[str(p['prediction_time'])] = p
+          def parse_lines(text):
+              return [json.loads(line) for line in text.splitlines() if line.strip()]
 
-          state = Path('telegram_last_sent.json')
-          sent_state = json.loads(state.read_text(encoding='utf-8')) if state.exists() else {}
+          def stamp(ms):
+              return datetime.fromtimestamp(int(ms) / 1000, tz).strftime('%Y-%m-%d %H:%M:%S') + ' (UTC+06:30)'
+
+          def save():
+              tmp = ledger_path.with_suffix('.tmp')
+              tmp.write_text(json.dumps(ledger, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+              tmp.replace(ledger_path)
+
+          if ledger_path.exists():
+              ledger = json.loads(ledger_path.read_text(encoding='utf-8'))
+              if ledger.get('version') != 'v1_verification_delivery_1.0':
+                  raise RuntimeError('Unrecognized V1 delivery ledger version')
+          else:
+              # Skip results already committed before activation, regardless of
+              # whether the old sender actually delivered them. No historical flood.
+              committed = subprocess.run(
+                  ['git', 'show', 'HEAD:observer_verifications.jsonl'],
+                  capture_output=True, text=True, check=True
+              ).stdout
+              ledger = {
+                  'version': 'v1_verification_delivery_1.0',
+                  'activated_at_ms': now,
+                  'legacy_skip_ids': sorted({str(r['prediction_time']) for r in parse_lines(committed)}),
+                  'records': {}
+              }
+              save()
+
+          original = {str(p['prediction_time']): p for p in parse_lines(
+              Path('observer_early_predictions.jsonl').read_text(encoding='utf-8'))}
+          sent_file = Path('telegram_last_sent.json')
+          sent_state = json.loads(sent_file.read_text(encoding='utf-8')) if sent_file.exists() else {}
           sent_ids = {str(x) for x in sent_state.get('sent_prediction_ids', [])}
           if sent_state.get('prediction_id') is not None:
               sent_ids.add(str(sent_state['prediction_id']))
+          legacy = set(ledger['legacy_skip_ids'])
+          records = ledger['records']
+          results = {str(r['prediction_time']): r for r in parse_lines(results_path.read_text(encoding='utf-8'))}
 
-          records = []
-          for line in diff.splitlines():
-              if not line.startswith('+') or line.startswith('+++'):
+          for pid, r in results.items():
+              if pid in legacy or pid in records or pid not in sent_ids:
                   continue
-              try:
-                  r = json.loads(line[1:])
-              except json.JSONDecodeError:
-                  continue
-              if r.get('result') not in ('HIT', 'MISS', 'FLAT'):
-                  continue
-              pid = str(r['prediction_time'])
               p = original.get(pid, {})
               signal, score = p.get('signal'), p.get('score')
-              if pid not in sent_ids or signal != r.get('signal'):
+              if r.get('result') not in ('HIT', 'MISS', 'FLAT') or signal != r.get('signal'):
                   continue
-              if ((signal == 'EARLY_UP' and score == 3) or
-                  (signal == 'EARLY_DOWN' and score == -3)):
-                  records.append(r)
+              if not ((signal == 'EARLY_UP' and score == 3) or
+                      (signal == 'EARLY_DOWN' and score == -3)):
+                  continue
+              records[pid] = {'status': 'PENDING', 'queued_at_ms': now, 'attempts': 0}
+          save()
 
-          if not records:
-              print('No newly verified +/-3 delivered V1 alerts')
-          else:
-              token = os.environ['TELEGRAM_BOT_TOKEN']
-              chat_id = os.environ['TELEGRAM_CHAT_ID']
-              labels = {'HIT': '预测正确 HIT', 'MISS': '预测错误 MISS', 'FLAT': '价格变化较小 FLAT'}
-              directions = {'EARLY_UP': '偏上涨 EARLY_UP', 'EARLY_DOWN': '偏下跌 EARLY_DOWN'}
-              for r in records:
-                  prediction_id = str(r['prediction_time'])
-                  prediction_time = datetime.fromtimestamp(
-                      r['prediction_time'] / 1000,
-                      timezone(timedelta(hours=6, minutes=30))
-                  ).strftime('%Y-%m-%d %H:%M:%S') + ' (UTC+06:30)'
-                  verification_time = datetime.fromtimestamp(
-                      r['verification_time'] / 1000,
-                      timezone(timedelta(hours=6, minutes=30))
-                  ).strftime('%Y-%m-%d %H:%M:%S') + ' (UTC+06:30)'
-                  result_label = labels.get(r['result'], r['result'])
-                  direction_label = directions.get(r['signal'], r['signal'])
-                  title = {'HIT': '✅【V1｜命中 HIT】', 'MISS': '❌【V1｜失败 MISS】', 'FLAT': '⚪【V1｜平局 FLAT】'}[r['result']]
-                  score = original[prediction_id]['score']
+          pending = sorted((pid for pid, item in records.items() if item['status'] == 'PENDING'),
+                           key=lambda pid: (records[pid]['queued_at_ms'], int(pid)))
+          for pid in pending:
+              if now - records[pid]['queued_at_ms'] >= retry_window_ms:
+                  records[pid]['status'] = 'EXPIRED'
+                  records[pid]['expired_at_ms'] = now
+          save()
+
+          labels = {'HIT': '命中 HIT', 'MISS': '失败 MISS', 'FLAT': '中性 FLAT'}
+          icons = {'HIT': '✅', 'MISS': '❌', 'FLAT': '⚪'}
+          directions = {'EARLY_UP': '🟢 偏上涨 EARLY_UP', 'EARLY_DOWN': '🔴 偏下跌 EARLY_DOWN'}
+          failures = 0
+          # Bound work per cycle so notification retries do not monopolize collection.
+          for pid in [x for x in pending if records[x]['status'] == 'PENDING'][:3]:
+              item = records[pid]
+              r, p = results.get(pid), original.get(pid)
+              if not r or not p:
+                  print(f'::warning::V1 verification source missing for {pid}')
+                  continue
+              item['attempts'] += 1
+              item['last_attempt_at_ms'] = now
+              try:
+                  target = int(r['target_time'])
+                  close = int(r['verification_time'])
+                  result = r['result']
                   message = (
-                      f'{title}\n\n'
-                      f"预测编号：{prediction_id}\n"
-                      f"预测时间：{prediction_time}\n"
-                      f"验证时间：{verification_time}\n"
-                      f"验证结果：{result_label}\n"
-                      f"原预测方向：{direction_label}\n"
-                      f"原模型评分：{score:+d}\n"
-                      f"原参考价格：{r['reference_price']} USDT\n"
-                      f"实际验证价格：{r['verification_price']} USDT\n"
-                      f"实际价格变化：{r['return_pct']:+.3f}%\n\n"
-                      '说明：仅验证价格方向，不代表真实交易盈亏。'
+                      f"{icons[result]}【V1｜60分钟核验 {labels[result]}】\n\n"
+                      f"预测编号：{pid}\n"
+                      f"原预测方向：{directions[r['signal']]}\n"
+                      f"原模型评分：{p['score']:+d}\n"
+                      f"预测时间：{stamp(r['prediction_time'])}\n"
+                      f"目标时间：{stamp(target)}\n"
+                      f"实际取价：{stamp(close)}\n"
+                      f"程序核验：{stamp(r['verified_at'])}\n"
+                      f"取价延后：{(close-target)/60000:.2f}分钟\n"
+                      f"原参考价：{r['reference_price']} USDT（OKX）\n"
+                      f"核验价：{r['verification_price']} USDT（OKX）\n"
+                      f"价格变化：{r['return_pct']:+.3f}%\n"
+                      f"核验结果：{labels[result]}\n\n"
+                      '目标后首个确认15分钟收盘；仅核验方向，不代表真实交易盈亏。'
                   )
+                  token = os.environ['TELEGRAM_BOT_TOKEN']
+                  chat_id = os.environ['TELEGRAM_CHAT_ID']
                   data = urllib.parse.urlencode({'chat_id': chat_id, 'text': message}).encode('utf-8')
                   request = urllib.request.Request(
-                      f'https://api.telegram.org/bot{token}/sendMessage', data=data, method='POST'
-                  )
-                  with urllib.request.urlopen(request, timeout=20) as response:
-                      result = json.load(response)
-                  if not result.get('ok'):
-                      raise RuntimeError('Telegram result delivery failed')
-                  print('Verification sent:', prediction_id, r['result'])
+                      f'https://api.telegram.org/bot{token}/sendMessage', data=data, method='POST')
+                  with urllib.request.urlopen(request, timeout=15) as response:
+                      reply = json.load(response)
+                  if not reply.get('ok'):
+                      raise RuntimeError('Telegram result delivery rejected')
+                  item['status'] = 'SENT'
+                  item['sent_at_ms'] = int(time.time() * 1000)
+                  item.pop('last_error_type', None)
+                  if isinstance(reply.get('result'), dict) and reply['result'].get('message_id') is not None:
+                      item['telegram_message_id'] = reply['result']['message_id']
+                  print('V1 verification sent:', pid, result)
+              except Exception as exc:
+                  failures += 1
+                  item['last_error_type'] = type(exc).__name__
+                  print(f'::warning::V1 verification pending retry: {pid} ({type(exc).__name__})')
+              finally:
+                  save()
+          print('V1 delivery ledger:', {s: sum(x['status'] == s for x in records.values())
+                                        for s in ('PENDING', 'SENT', 'EXPIRED')})
+          if failures:
+              raise RuntimeError('V1 verification delivery pending retry; ledger saved')
           PY
 
       - name: Generate Observer V2 paper analysis
@@ -207,6 +256,7 @@ jobs:
             observer_verifications.jsonl \
             observer_accuracy.json \
             telegram_last_sent.json \
+            v1_verification_delivery.json \
             observer_v2_latest.json \
             observer_v2_observations.jsonl \
             v1_lifecycle_observations.jsonl
