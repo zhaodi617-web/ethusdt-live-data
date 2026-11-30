@@ -1,9 +1,9 @@
 {
   "model": "v1_lifecycle_shadow_v0",
-  "updated_at_utc": "2026-11-30T01:11:36.926773+00:00",
+  "updated_at_utc": "2026-11-30T01:16:23.994480+00:00",
   "first_eligible_prediction_ms": 1794960000000,
-  "new_results": 0,
-  "total_results": 979,
+  "new_results": 1,
+  "total_results": 980,
   "by_horizon": {
     "15": {
       "hits": 110,
@@ -27,11 +27,11 @@
       "hit_rate_pct": 50.68
     },
     "60": {
-      "hits": 109,
+      "hits": 110,
       "misses": 117,
       "flats": 18,
-      "directional_samples": 226,
-      "hit_rate_pct": 48.23
+      "directional_samples": 227,
+      "hit_rate_pct": 48.46
     }
   },
   "five_minute_status": "NOT_SUPPORTED_BY_15M_CANDLES",
