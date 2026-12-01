@@ -204,3 +204,254 @@ jobs:
             sleep 2
           done
           exit 1
+
+  adaptive_audit:
+    needs: audit
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Capture V1 adaptive evidence and independent path audit
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, math, time
+          from pathlib import Path
+          from statistics import median
+          from collections import Counter
+
+          VERSION = 'v1_adaptive_audit_1.0_frozen'
+          RULE = '1.0_restored_2026_11_24'
+          MIN, SLOT, BAR, HOUR = 60000, 300000, 900000, 3600000
+          TOL = 90000
+          F = Path('research/v1_adaptive_audit/state.json')
+          NAMES = ('A_original', 'B_true15', 'C_fast', 'D_adaptive')
+          # Fixed exploratory thresholds, not fitted to the latest rally.
+          PARAMS = dict(fast10=.0015, fast5=.0005, acceleration=.001,
+                        candle_vote=.0005, volume_confirm=1.2, large_move=.005,
+                        neutral=.0005, observation_tolerance_ms=TOL)
+          now = int(time.time()*1000)
+
+          def load(p):
+              return json.loads(Path(p).read_text(encoding='utf-8'))
+
+          def lines(p):
+              return [json.loads(s) for s in Path(p).read_text(encoding='utf-8').splitlines() if s.strip()]
+
+          def vote(x, threshold=.0005):
+              return 1 if x>threshold else -1 if x< -threshold else 0
+
+          def direction(s):
+              return 1 if s>=2 else -1 if s<=-2 else 0
+
+          def rules(long, short, hour, oi, volume, r5, r10, older10):
+              bonus = lambda x: ((x>0)-(x<0)) if oi is not None and oi>.002 and volume>1 else 0
+              a = direction(vote(long)+vote(hour)+bonus(long))
+              b = direction(vote(short)+vote(hour)+bonus(short))
+              fast = vote(r10, PARAMS['fast10'])
+              if fast != vote(r5, PARAMS['fast5']):
+                  fast = 0
+              accel = r10-older10
+              slow = vote(short) if vote(short)==vote(hour) else 0
+              override = bool(fast and fast*accel>=PARAMS['acceleration'] and
+                              (fast*short>PARAMS['candle_vote'] or volume>=PARAMS['volume_confirm']))
+              if override:
+                  adaptive, reason = fast, 'FRESH_ACCELERATION'
+              elif fast and slow and fast!=slow:
+                  adaptive, reason = 0, 'FRESH_CONTRADICTION'
+              else:
+                  adaptive, reason = slow, 'SHORT_HOUR_AGREE' if slow else 'NO_CONSENSUS'
+              return dict(zip(NAMES,(a,b,fast,adaptive))), reason, accel
+
+          assert rules(-.002,.002,-.002,None,1.3,.001,.003,-.001)[0] == dict(zip(NAMES,(-1,0,1,1)))
+          assert rules(.002,-.002,.002,None,1.3,-.001,-.003,.001)[0] == dict(zip(NAMES,(1,0,-1,-1)))
+          assert rules(.002,.002,.002,None,1,.0001,.0002,.0002)[0]['D_adaptive']==1
+          assert rules(.002,.002,.002,None,1,-.001,-.002,-.002)[0]['D_adaptive']==0
+          assert rules(0,0,0,None,1,0,0,0)[0]['D_adaptive']==0
+
+          def outcome(d, r):
+              return 'ABSTAIN' if not d else 'FLAT' if abs(r)<=PARAMS['neutral'] else 'HIT' if d*r>0 else 'MISS'
+
+          def endpoint_summary(rr):
+              out={}
+              for k in NAMES:
+                  c=Counter(outcome(r['directions'][k],r['return']) for r in rr)
+                  n=c['HIT']+c['MISS']
+                  large=[r for r in rr if abs(r['return'])>=PARAMS['large_move']]
+                  out[k]={**{x:c[x] for x in ('HIT','MISS','FLAT','ABSTAIN')},
+                          'hit_rate_pct':round(100*c['HIT']/n,2) if n else None,
+                          'coverage_pct':round(100*(len(rr)-c['ABSTAIN'])/len(rr),2) if rr else None,
+                          'large_moves':len(large), 'large_correct':sum(outcome(r['directions'][k],r['return'])=='HIT' for r in large),
+                          'large_wrong':sum(outcome(r['directions'][k],r['return'])=='MISS' for r in large),
+                          'large_abstain':sum(not r['directions'][k] for r in large),
+                          'large_up':sum(r['return']>=PARAMS['large_move'] for r in large),
+                          'large_up_correct':sum(r['return']>=PARAMS['large_move'] and r['directions'][k]==1 for r in large),
+                          'large_down':sum(r['return']<=-PARAMS['large_move'] for r in large),
+                          'large_down_correct':sum(r['return']<=-PARAMS['large_move'] and r['directions'][k]==-1 for r in large)}
+              return out
+
+          def closest(rr, target, field='time'):
+              candidates=[r for r in rr if abs(r[field]-target)<=TOL]
+              return min(candidates,key=lambda r:(abs(r[field]-target),r[field])) if candidates else None
+
+          # Fixed, nonoverlapping sampled 60m path opportunities. The threshold is a
+          # sampled displacement from each anchor, NOT the beginning of the market move.
+          # Missing sample or missing warmup excludes the entire path for every group.
+          def path_audit(rows, cutoff, now):
+              paths=[]; next_start=0; skipped=0
+              for r in rows:
+                  t=r['time']
+                  if not r.get('directions') or t<next_start or t+HOUR+TOL>cutoff or now<t+HOUR+TOL:
+                      continue
+                  next_start=t+HOUR+TOL
+                  future=[z for z in rows if t<z['time']<=t+HOUR+TOL]
+                  path=[r]+[closest(future,t+i*SLOT) for i in range(1,13)]
+                  if any(z is None or not z.get('directions') for z in path) or len({z['time'] for z in path})!=13:
+                      skipped+=1; continue
+                  crossing=next((z for z in path[1:] if abs(z['price']/r['price']-1)>=PARAMS['large_move']),None)
+                  entry={'start':t,'reference_price':r['price'],'crossing':None,'groups':{}}
+                  if crossing:
+                      d=1 if crossing['price']>r['price'] else -1
+                      entry.update(crossing=crossing['time'],crossing_price=crossing['price'],direction=d)
+                      for k in NAMES:
+                          first=next((z for z in path if z['directions'][k]==d),None)
+                          wrong=any(z['directions'][k]==-d and z['time']<crossing['time'] for z in path)
+                          entry['groups'][k]={'first_correct':first['time'] if first else None,
+                              'lead_minutes':(crossing['time']-first['time'])/MIN if first else None,
+                              'wrong_before':wrong,
+                              'status':'BEFORE' if first and first['time']<crossing['time'] else 'AT_OR_AFTER' if first else 'NONE'}
+                  else:
+                      for k in NAMES:
+                          entry['groups'][k]={'any_signal':any(z['directions'][k] for z in path)}
+                  paths.append(entry)
+              big=[p for p in paths if p['crossing'] is not None]
+              quiet=[p for p in paths if p['crossing'] is None]
+              groups={}
+              for k in NAMES:
+                  v=[p['groups'][k] for p in big]; leads=[x['lead_minutes'] for x in v if x['status']=='BEFORE']
+                  groups[k]={'before_threshold':len(leads),'at_or_after':sum(x['status']=='AT_OR_AFTER' for x in v),
+                             'no_correct_signal':sum(x['status']=='NONE' for x in v),'wrong_before_threshold':sum(x['wrong_before'] for x in v),
+                             'median_positive_lead_minutes':round(median(leads),2) if leads else None,
+                             'no_crossing_windows_with_signal':sum(p['groups'][k]['any_signal'] for p in quiet)}
+              return {'complete_windows':len(paths),'missing_windows':skipped,'large_move_windows':len(big),
+                      'up_windows':sum(p['direction']==1 for p in big),'down_windows':sum(p['direction']==-1 for p in big),
+                      'no_crossing_windows':len(quiet),'groups':groups,'events':paths}
+
+          if F.exists():
+              state=load(F)
+              if state['version']!=VERSION or state['parameters']!=PARAMS:
+                  raise RuntimeError('Protocol changed; do not mix experiments')
+          else:
+              state=dict(version=VERSION,parameters=PARAMS,activated_at=now,capture_until=now+7*24*HOUR,
+                         simulation_only=True,telegram_enabled=False,live_order_allowed=False,rows=[],skips={},last_seen=0)
+          before=json.dumps(state,sort_keys=True)
+          rr=state['rows']
+          data=load('okx_candles.json')
+          if data.get('exchange')!='OKX' or data.get('symbol')!='ETH-USDT-SWAP':
+              raise RuntimeError('Wrong market')
+
+          def closes(candles,span):
+              return {int(x['time'])+span:float(x['close']) for x in candles
+                      if x.get('confirmed') is True and int(x['time'])+span<=now and float(x['close'])>0}
+
+          m=closes(data['candles_15m'],BAR); h=closes(data['candles_1h'],HOUR)
+          archive=closes(lines('v3_archive_15m.jsonl'),BAR)
+          for key,value in m.items():
+              if key in archive and archive[key]!=value:
+                  raise RuntimeError('Conflicting confirmed close')
+              archive[key]=value
+          obs=lines('v1_lifecycle_observations.jsonl')[-1]
+          p=obs['candidate']; t=int(obs['observed_at_ms'])
+
+          def capture():
+              if not 0<=now-t<=10*MIN:
+                  return 'stale_observation'
+              if not obs.get('timestamps_valid') or obs.get('simulation_only') is not True or p.get('rule_version')!=RULE:
+                  return 'invalid_source'
+              if p.get('exchange')!='OKX' or p.get('symbol')!='ETH-USDT-SWAP' or p.get('prediction_time')!=t or p.get('target_time')!=t+HOUR:
+                  return 'invalid_identity'
+              quote=int(obs['ticker_time_ms']); l=int(obs['last_15m_close_ms']); q=int(obs['last_1h_close_ms'])
+              if not (0<=t-quote<=10*MIN and 0<=t-l<BAR and 0<=t-q<HOUR):
+                  return 'stale_inputs'
+              if any(obs.get(k) is not None and int(obs[k])>t for k in ('oi_time_ms','previous_oi_time_ms')):
+                  return 'future_oi'
+              if any(k not in m for k in (l,l-BAR,l-HOUR)) or any(k not in h for k in (q,q-HOUR)):
+                  return 'missing_candles'
+              if rr and (t//SLOT<=rr[-1]['time']//SLOT or quote<=rr[-1]['quote_time']):
+                  return 'duplicate_or_old_quote'
+              price=float(p['reference_price']); volume=float(p['volume_ratio']); oi=p.get('oi_change')
+              if oi is not None: oi=float(oi)
+              long=m[l]/m[l-HOUR]-1; short=m[l]/m[l-BAR]-1; hour=h[q]/h[q-HOUR]-1
+              if price<=0 or not all(math.isfinite(v) for v in (price,volume,long,short,hour)) or (oi is not None and not math.isfinite(oi)):
+                  return 'invalid_numeric'
+              if abs(long-float(p['momentum_15m']))>1e-9 or abs(hour-float(p['momentum_1h']))>1e-9:
+                  return 'original_input_mismatch'
+              a=direction(vote(long)+vote(hour)+(((long>0)-(long<0)) if oi is not None and oi>.002 and volume>1 else 0))
+              if a!={'EARLY_UP':1,'EARLY_DOWN':-1,'UNCERTAIN':0}.get(p['signal']):
+                  return 'original_direction_mismatch'
+              row=dict(time=t,quote_time=quote,price=price,target=t+HOUR,formal=bool(obs.get('formal_prediction_written')),
+                       original_score=p['score'],long=long,short=short,hour=hour,oi=oi,volume=volume)
+              # All features use only previously captured quotes. No old-history backfill.
+              prior=[closest(rr,quote-d*SLOT,'quote_time') for d in (1,2,3,4)]
+              if t<state['capture_until'] and all(z is not None for z in prior) and len({z['time'] for z in prior})==4:
+                  if all(z['time']<t and z['quote_time']<quote for z in prior):
+                      r5=price/prior[0]['price']-1; r10=price/prior[1]['price']-1
+                      older10=prior[1]['price']/prior[3]['price']-1
+                      ds,reason,accel=rules(long,short,hour,oi,volume,r5,r10,older10)
+                      assert ds['A_original']==a
+                      row.update(r5=r5,r10=r10,previous_r10=older10,acceleration=accel,directions=ds,adaptive_reason=reason)
+              rr.append(row)
+              return 'captured' if row.get('directions') else 'warmup_or_followup'
+
+          if state['activated_at']<=t<state['capture_until']+HOUR+TOL and t>state['last_seen']:
+              status=capture(); state['last_seen']=t
+              if status not in ('captured','warmup_or_followup'):
+                  state['skips'][status]=state['skips'].get(status,0)+1
+              print('Adaptive capture:',status)
+          for r in rr:
+              if not r.get('directions') or 'return' in r or r.get('missing_endpoint'):
+                  continue
+              end=((r['target']+BAR-1)//BAR)*BAR
+              if end in archive:
+                  r.update(endpoint_time=end,endpoint_price=archive[end],return_value=archive[end]/r['price']-1,verified_at=now)
+                  r['return']=r.pop('return_value')
+              elif now>=end+24*HOUR:
+                  r['missing_endpoint']=True
+          eligible=[r for r in rr if r.get('directions')]
+          verified=[r for r in eligible if 'return' in r]
+          spaced=[]; next_time=0
+          for r in verified:
+              if r['time']>=next_time:
+                  spaced.append(r); next_time=r['endpoint_time']
+          state['summary']={'observations':len(rr),'eligible':len(eligible),'verified':len(verified),'pending':sum('return' not in r and not r.get('missing_endpoint') for r in eligible),
+                            'missing_endpoint':sum(bool(r.get('missing_endpoint')) for r in eligible),'nonoverlap_n':len(spaced),
+                            'all':endpoint_summary(verified),'nonoverlap':endpoint_summary(spaced),
+                            'path':path_audit(rr,state['capture_until'],now),
+                            'warning':'Shadow only. D uses experimental fixed thresholds, not validated. OI is recorded, not a directional vote in D. Endpoint is first confirmed 15m close at/after 60m target. Path lead is relative to sampled 0.5% displacement, not actual move onset. No trades, no fees or net PnL. Overlapping all-window results are correlated.'}
+          if not F.exists() or before!=json.dumps(state,sort_keys=True):
+              F.parent.mkdir(parents=True,exist_ok=True)
+              tmp=F.with_suffix('.tmp'); tmp.write_text(json.dumps(state,separators=(',',':'),allow_nan=False)+'\n',encoding='utf-8'); tmp.replace(F)
+          print('V1 adaptive shadow:',len(rr),'observations;',len(eligible),'eligible;',len(verified),'verified')
+          PY
+      - name: Save adaptive research only
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add research/v1_adaptive_audit/state.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Record isolated V1 adaptive audit"
+          for attempt in $(seq 1 12); do
+            git fetch origin main
+            if ! git rebase origin/main; then
+              git rebase --abort || true
+              exit 1
+            fi
+            if git push origin HEAD:main; then exit 0; fi
+            sleep 2
+          done
+          exit 1
