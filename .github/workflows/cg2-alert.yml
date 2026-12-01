@@ -52,7 +52,8 @@ jobs:
           from cg_direction_telegram import send_message
 
           VERSION = 'cg2_alert_1.0'
-          POSITION_VERSION = 'early_position_1.0'
+          POSITION_VERSION = 'early_position_1.1'
+          LEGACY_POSITION_VERSION = 'early_position_1.0'
           M15, M30, HOUR = 900000, 1800000, 3600000
           NOW = int(time.time()*1000)
           root = Path('private-storage')
@@ -94,7 +95,7 @@ jobs:
                   return 'EARLY',d
               return 'NEUTRAL',0
 
-          # Notification-only position filter. Freeze the historical experiment:
+          # Notification-only classification: preserve the original background calculation.
           # background = close at E-1h / close at E-4h - 1,
           # where E is the latest completed 15m boundary at prediction time.
           # Require 17 contiguous confirmed closes, never use a later close.
@@ -108,6 +109,32 @@ jobs:
               decision='PASS' if d*bg<0 else ('FLAT_BACKGROUND' if bg==0 else 'SAME_DIRECTION')
               return dict(decision=decision,background_return_pct=bg*100,
                           background_start_ms=end-4*HOUR,background_end_ms=end-HOUR)
+
+          def early_type(pos):
+              return {'PASS':'REVERSAL','SAME_DIRECTION':'CONTINUATION'}.get(pos['decision'])
+
+          def display_level(e):
+              return e['level']+(' '+e['early_type'] if e.get('early_type') else '')
+
+          def event_key(events, base, allowed):
+              prior=next((e for e in events if e['id']==base),None)
+              if prior is None:
+                  return base
+              if prior.get('delivery')=='FILTERED' and allowed:
+                  # A newly qualified observation may be sent once; never rewrite old events.
+                  retry=base+':requalified_1.1'
+                  return retry if not any(e['id']==retry for e in events) else None
+              return None
+
+          assert early_type({'decision':'PASS'})=='REVERSAL'
+          assert early_type({'decision':'SAME_DIRECTION'})=='CONTINUATION'
+          assert early_type({'decision':'FLAT_BACKGROUND'}) is None
+          assert early_type({'decision':'MISSING_BACKGROUND'}) is None
+          assert event_key([], 'x', True)=='x'
+          assert event_key([{'id':'x','delivery':'FILTERED'}],'x',False) is None
+          assert event_key([{'id':'x','delivery':'FILTERED'}],'x',True)=='x:requalified_1.1'
+          assert event_key([{'id':'x','delivery':'SENT'}],'x',True) is None
+          assert event_key([{'id':'x','delivery':'FILTERED'},{'id':'x:requalified_1.1','delivery':'SENT'}],'x',True) is None
 
           sample={'rule_version':'1.2','reason':'COUNTEREVIDENCE_GATE',
                   'signal':'UNCERTAIN','advanced_features':{'spot_imbalance':-.1,
@@ -139,6 +166,17 @@ jobs:
           assert state['activated_at_ms']<=NOW
           assert len({e['id'] for e in state['events']})==len(state['events'])
           path.parent.mkdir(parents=True,exist_ok=True)
+          if state.get('notification_policy_version')!=POSITION_VERSION:
+              # Clear only a legacy filtered episode, not a successfully admitted direction.
+              last=state['events'][-1] if state['events'] else {}
+              if (last.get('delivery')=='FILTERED' and
+                  last.get('position_filter_version')==LEGACY_POSITION_VERSION and
+                  last.get('direction')==state['last_direction'] and
+                  last.get('level')==state['last_level']):
+                  state['last_direction']=0
+                  state['last_level']=''
+              state['notification_policy_version']=POSITION_VERSION
+              state['notification_policy_activated_at_ms']=NOW
 
           def save():
               tmp=path.with_suffix('.tmp')
@@ -189,22 +227,43 @@ jobs:
                   state['neutral_count']=0
                   changed=(d!=state['last_direction'] or
                            (level=='CONFIRMED' and state['last_level']!='CONFIRMED'))
-                  key=f'{period}:{d}:{level}'
-                  if changed and not any(e['id']==key for e in state['events']):
+                  pos=position_filter(calc,d,bars) if level=='EARLY' else None
+                  kind=early_type(pos) if pos else None
+                  allowed=(level=='CONFIRMED' or kind is not None)
+                  base=f'{period}:{d}:{level}'
+                  key=event_key(state['events'],base,allowed) if changed else None
+                  if key is not None:
                       event=dict(id=key,observed_at_ms=t,
                           target_time_ms=target,price=num(c['reference_price']),
                           direction=d,level=level,formal=bool(row.get('formal_prediction_written')),
                           delivery='PENDING',result=None,result_delivery='PENDING')
                       if level=='EARLY':
-                          pos=position_filter(calc,d,bars)
                           event['position_filter_version']=POSITION_VERSION
                           event['position_filter']=pos
-                          if pos['decision']!='PASS':
+                          event['early_type']=kind
+                          # Store only in private state; prospective evidence, not fitted thresholds.
+                          f=c.get('features',{})
+                          event['evidence_at_prediction']={
+                              'prediction_time_ms':calc,'cvd_period_start_ms':period,
+                              'source_collected_at_ms':collected,'market_time_ms':market,
+                              'spot_imbalance':a.get('spot_imbalance'),
+                              'spot_imbalance_change':a.get('spot_imbalance_change'),
+                              'futures_imbalance':a.get('futures_imbalance'),
+                              'liquidation_intensity':a.get('liquidation_intensity'),
+                              'price_return_15m_pct':f.get('price_return_15m_pct'),
+                              'price_return_1h_pct':f.get('price_return_1h_pct'),
+                              'volume_ratio':f.get('volume_ratio'),
+                              'all_oi_change_1h_pct':f.get('all_oi_change_1h_pct'),
+                              'all_taker_buy_pct':f.get('all_taker_buy_pct'),
+                              'source_score':c.get('score'),'source_reason':c.get('reason'),
+                              'counterevidence':c.get('counterevidence',[])}
+                          if not allowed:
                               event['delivery']='FILTERED'
                               event['result_delivery']='FILTERED'
-                          print('CG2 EARLY position:',pos['decision'],key)
+                          print('CG2 EARLY position:',pos['decision'],kind,key)
                       state['events'].append(event)
-                  if changed:
+                  # A rejected observation must not consume the direction-change state.
+                  if changed and allowed:
                       state['last_direction']=d
                       state['last_level']=level
               state['last_observed']=t
@@ -219,12 +278,16 @@ jobs:
                   if NOW-e['observed_at_ms']>600000 or NOW>=e['target_time_ms']:
                       e['delivery']='EXPIRED'
                   else:
-                      title=('🟢' if e['direction']==1 else '🔴')+'【CG2 '+e['level']+'｜'+('上涨' if e['direction']==1 else '下跌')+('预警' if e['level']=='EARLY' else '确认')+'】'
+                      title=('🟢' if e['direction']==1 else '🔴')+'【CG2 '+display_level(e)+'｜'+('上涨' if e['direction']==1 else '下跌')+('预警' if e['level']=='EARLY' else '确认')+'】'
                       detail=('现货资金流加速，价格同向，合约资金流未反向。原规则尚未确认。'
                               if e['level']=='EARLY' else
                               ('原CG2正式预测通过。' if e['formal'] else '动态观察通过原规则，非每小时正式预测。'))
-                      if e.get('position_filter_version')==POSITION_VERSION:
-                          detail+='\n背景趋势：'+format(e['position_filter']['background_return_pct'],'+.4f')+'%（此前独立3小时）\n背景与当前预警反向，位置性筛选通过。'
+                      if e.get('position_filter_version') in (LEGACY_POSITION_VERSION,POSITION_VERSION):
+                          detail+='\n背景趋势：'+format(e['position_filter']['background_return_pct'],'+.4f')+'%（此前独立3小时）'
+                          if e.get('early_type')=='CONTINUATION':
+                              detail+='\n背景与预警同向；延续型试验放行，尚未验证其稳定准确率。'
+                          else:
+                              detail+='\n背景与当前预警反向，反转型位置性筛选通过。'
                       msg='\n'.join([title,
                           '编号：CG2-'+str(e['observed_at_ms']),
                           '方向：'+label(e['direction']),
@@ -258,7 +321,7 @@ jobs:
                       try:
                           result_label={'HIT':'✅','MISS':'❌','FLAT':'⚪'}[e['result']]
                           result_text={'HIT':'命中 HIT','MISS':'失败 MISS','FLAT':'中性 FLAT'}[e['result']]
-                          title=result_label+'【CG2 '+e['level']+'｜60分钟核验 '+result_text+'】'
+                          title=result_label+'【CG2 '+display_level(e)+'｜60分钟核验 '+result_text+'】'
                           send_message('\n'.join([title,
                               '编号：CG2-'+str(e['observed_at_ms']),
                               '原预测方向：'+('🟢 ' if e['direction']==1 else '🔴 ')+label(e['direction']),
@@ -280,14 +343,15 @@ jobs:
           print('Research events:',len(state['events']))
           print('Sent:',sum(e['delivery']=='SENT' for e in state['events']))
           print('Verified:',sum(e['result'] is not None for e in state['events']))
-          new_events=[e for e in state['events'] if e.get('position_filter_version')==POSITION_VERSION]
-          for decision in ('PASS','SAME_DIRECTION','FLAT_BACKGROUND','MISSING_BACKGROUND'):
-              group=[e for e in new_events if e['position_filter']['decision']==decision]
-              hits=sum(e['result']=='HIT' for e in group)
-              misses=sum(e['result']=='MISS' for e in group)
-              flats=sum(e['result']=='FLAT' for e in group)
-              pending=sum(e['result'] is None for e in group)
-              print('Position prospective:',decision,'total=',len(group),'HIT=',hits,'MISS=',misses,'FLAT=',flats,'PENDING=',pending,'rate=',round(100*hits/(hits+misses),2) if hits+misses else None)
+          for version in (LEGACY_POSITION_VERSION,POSITION_VERSION):
+              new_events=[e for e in state['events'] if e.get('position_filter_version')==version]
+              for decision in ('PASS','SAME_DIRECTION','FLAT_BACKGROUND','MISSING_BACKGROUND'):
+                  group=[e for e in new_events if e['position_filter']['decision']==decision]
+                  hits=sum(e['result']=='HIT' for e in group)
+                  misses=sum(e['result']=='MISS' for e in group)
+                  flats=sum(e['result']=='FLAT' for e in group)
+                  pending=sum(e['result'] is None for e in group)
+                  print('Position prospective:',version,decision,'total=',len(group),'HIT=',hits,'MISS=',misses,'FLAT=',flats,'PENDING=',pending,'rate=',round(100*hits/(hits+misses),2) if hits+misses else None)
           if errors:
               raise RuntimeError('CG2 notification delivery failed')
           PY
