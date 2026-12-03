@@ -6,7 +6,7 @@
   "misses": 253,
   "flats": 36,
   "abstains": 70,
-  "pending_or_unverified": 1,
+  "pending_or_unverified": 2,
   "hit_rate_pct": 47.07,
   "history_by_rule_version": {
     "1.0_archived": {
@@ -27,9 +27,9 @@
       "abstains": 24,
       "directional_samples": 184,
       "hit_rate_pct": 46.74,
-      "predictions_total": 222,
+      "predictions_total": 223,
       "verified_total": 221,
-      "pending": 1
+      "pending": 2
     },
     "1.1_archived": {
       "hits": 0,
@@ -65,6 +65,6 @@
       "pending": 0
     }
   },
-  "updated_at_ms": 1796270152835,
+  "updated_at_ms": 1796270452796,
   "warning": "Research only; next confirmed 15m close after 60m target. No live fills or net PnL."
 }
