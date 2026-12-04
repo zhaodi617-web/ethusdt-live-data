@@ -1,8 +1,9 @@
 """Independent CG-Direction Telegram research alerts.
 
-Display-only revision: add a stable sequential CG prediction number,
-reused in corresponding verification messages. Existing signal, freshness,
-Telegram delivery, and sent-event deduplication rules are unchanged.
+CG1 notification policy: send only score -4 CG_DOWN predictions.
+Send verifications only for predictions already delivered according to the
+preserved sent-event ledger. Original prediction history, freshness rules,
+CG identifiers and shared CG2 formatting are unchanged.
 No trading instructions; does not modify prediction/verification JSONL.
 """
 
@@ -173,12 +174,13 @@ def collect_events(now):
 
     predictions = read_jsonl(PREDICTIONS)
     id_map = prediction_id_map(predictions)
+    sent_predictions = set(load_state().get("sent_events", []))
 
     for p in predictions:
         if p.get("model") != "cg_direction_v1":
             continue
 
-        if p.get("signal") not in VALID_SIGNALS:
+        if p.get("signal") != "CG_DOWN" or p.get("score") != -4:
             continue
 
         if p.get("reference_price") is None:
@@ -208,6 +210,8 @@ def collect_events(now):
             continue
 
         ts = int(v["prediction_time_ms"])
+        if "prediction:" + str(ts) not in sent_predictions:
+            continue
 
         events.append((
             created,
