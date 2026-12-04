@@ -1,0 +1,139 @@
+name: CG2 Spot Delay Prospective Research
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["CG-Direction V2 Independent Shadow"]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: cg2-spot-delay-prospective
+  cancel-in-progress: false
+jobs:
+  research:
+    if: >-
+      vars.CG_STORAGE_AUTHORIZED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+      github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: private-storage
+      - name: Record prospective study
+        run: |
+          python3 - <<'PY'
+          import json, math, time
+          from pathlib import Path
+          from collections import Counter
+          B=1800000
+          VERSION='cg2_spot_down_delay_1.0'
+          ROOT=Path('private-storage')
+          SOURCE=ROOT/'models/cg_v2/cg_direction_v2_observations.jsonl'
+          DEST=ROOT/'research/cg2_spot_down_delay'
+          RULE=dict(version=VERSION,spot_previous_min=0,spot_current_max=-.05,futures_current_min=0,wait_periods=1,horizon_periods=1,flat_pct=.05,max_issue_lag_ms=600000,directional_target=100,simulation_only=True,telegram_enabled=False)
+
+          def valid(r,now):
+              c=r.get('candidate') or {}; a=c.get('advanced_features') or {}
+              p=a.get('cvd_period_start_ms'); s=a.get('source_collected_at_ms')
+              t=c.get('prediction_time_ms'); o=r.get('observed_at_ms')
+              m=c.get('reference_market_time_ms'); price=c.get('reference_price')
+              v=[p,s,t,o,m,price,a.get('spot_imbalance'),a.get('futures_imbalance')]
+              if r.get('model_inputs_usable') is not True or not all(isinstance(x,(int,float)) and not isinstance(x,bool) and math.isfinite(x) for x in v): return None
+              if not (p>0 and p%B==0 and p+B<=s<=t<=o<=now and t-s<=1200000 and 0<m<=t and t-m<=600000 and price>0): return None
+              return dict(period=int(p),observed=int(o),market=int(m),price=price,spot=a['spot_imbalance'],futures=a['futures_imbalance'])
+
+          def candidate(prev,cur):
+              return prev['spot']>=0 and cur['spot']<=-.05 and cur['futures']>=0
+
+          def advance(state,periods,now):
+              events=state['events']; activation=state['activated_at_ms']
+              latest=max(periods,default=0)
+              for p,cur in sorted(periods.items()):
+                  prev=periods.get(p-B)
+                  if cur['observed']<activation or not prev or not candidate(prev,cur): continue
+                  key=str(p)
+                  if key not in events:
+                      events[key]=dict(period=p,signal_observed_ms=cur['observed'],detected_ms=now,spot_previous=prev['spot'],spot=cur['spot'],futures=cur['futures'],status='WAITING')
+              for e in events.values():
+                  p=e['period']; entry=periods.get(p+B); target=periods.get(p+2*B)
+                  if e['status']=='WAITING':
+                      if latest>p+B or (entry and now-entry['observed']>RULE['max_issue_lag_ms']):
+                          e.update(status='SKIPPED_LATE_OR_GAP',closed_ms=now)
+                      elif entry:
+                          e.update(status='PENDING',issued_ms=now,entry_observed_ms=entry['observed'],entry_market_ms=entry['market'],reference_price=entry['price'],direction='DOWN',target_period=p+2*B,issue_lag_ms=now-entry['observed'])
+                  elif e['status']=='PENDING':
+                      if target and target['observed']>e['issued_ms'] and target['market']>e['entry_market_ms']:
+                          ret=100*(1-target['price']/e['reference_price'])
+                          result='FLAT' if abs(ret)<=RULE['flat_pct'] else 'HIT' if ret>0 else 'MISS'
+                          e.update(status=result,verified_ms=now,verification_observed_ms=target['observed'],verification_market_ms=target['market'],verification_price=target['price'],signed_return_pct=ret)
+                      elif latest>=p+2*B:
+                          e.update(status='UNVERIFIABLE_GAP_OR_TIME',closed_ms=now)
+
+          def self_test():
+              p=10*B; act=p+B; now=act+B+1000
+              def row(k,spot,fut,price): return dict(period=k,observed=k+B+100,market=k+B,price=price,spot=spot,futures=fut)
+              state=dict(activated_at_ms=act,events={})
+              prev=row(p-B,.1,.1,101); cur=row(p,-.06,.02,100); entry=row(p+B,.2,-.1,100)
+              advance(state,{p-B:prev,p:cur,p+B:entry},now)
+              assert state['events'][str(p)]['status']=='PENDING'
+              target=row(p+2*B,0,0,99)
+              advance(state,{p-B:prev,p:cur,p+B:entry,p+2*B:target},target['observed']+100)
+              assert state['events'][str(p)]['status']=='HIT'
+              assert abs(state['events'][str(p)]['signed_return_pct']-1)<1e-9
+              late=dict(activated_at_ms=act,events={})
+              advance(late,{p-B:prev,p:cur,p+B:entry,p+2*B:target},target['observed']+100)
+              assert late['events'][str(p)]['status']=='SKIPPED_LATE_OR_GAP'
+              assert not candidate(prev,row(p,-.06,-.01,100))
+
+          def main():
+              self_test()
+              now=int(time.time()*1000)
+              DEST.mkdir(parents=True,exist_ok=True)
+              protocol=DEST/'protocol.json'; ledger=DEST/'ledger.json'
+              if protocol.exists():
+                  frozen=json.loads(protocol.read_text())
+                  if frozen['rule']!=RULE or not ledger.exists(): raise ValueError('Frozen study mismatch')
+                  state=json.loads(ledger.read_text())
+                  if state['activated_at_ms']!=frozen['activated_at_ms']: raise ValueError('Activation mismatch')
+              else:
+                  if ledger.exists(): raise ValueError('Ledger without protocol')
+                  frozen=dict(rule=RULE,activated_at_ms=now,historical_exploration_only=dict(hits=16,misses=2,flats=3),warning='No historical backfill. Reference quotes are observations, not fills. Exchange source timestamps not independently verified.')
+                  protocol.write_text(json.dumps(frozen,indent=2)+'\n')
+                  state=dict(activated_at_ms=now,events={})
+              periods={}
+              for line in SOURCE.read_text().splitlines():
+                  if not line.strip(): continue
+                  r=valid(json.loads(line),now)
+                  if r and (r['period'] not in periods or r['observed']<periods[r['period']]['observed']): periods[r['period']]=r
+              advance(state,periods,now)
+              events=list(state['events'].values()); c=Counter(e['status'] for e in events)
+              n=c['HIT']+c['MISS']; verified=[e for e in events if e['status'] in ('HIT','MISS','FLAT')]
+              v=[e['signed_return_pct'] for e in verified]
+              summary=dict(version=VERSION,simulation_only=True,activated_at_ms=state['activated_at_ms'],counts=dict(c),directional_n=n,hit_rate_pct=100*c['HIT']/n if n else None,mean_signed_return_pct=sum(v)/len(v) if v else None,mean_net_at_assumed_cost_008_pct=sum(v)/len(v)-.08 if v else None,target_reached=n>=RULE['directional_target'])
+              ledger.write_text(json.dumps(state,indent=2)+'\n')
+              (DEST/'summary.json').write_text(json.dumps(summary,indent=2)+'\n')
+              print('Private prospective study checked')
+
+          if __name__=='__main__': main()
+          PY
+      - name: Save private study
+        working-directory: private-storage
+        run: |
+          set -euo pipefail
+          git config user.name "Observer Ladder"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- research/cg2_spot_down_delay/
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Record CG2 spot delay prospective research" >/dev/null
+          for attempt in 1 2 3 4 5; do
+            if git pull --rebase origin main >/dev/null 2>&1 && git push origin HEAD:main >/dev/null 2>&1; then exit 0; fi
+            git rebase --abort >/dev/null 2>&1 || true
+            sleep 3
+          done
+          exit 1
