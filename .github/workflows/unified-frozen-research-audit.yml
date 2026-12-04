@@ -1,0 +1,55 @@
+name: Unified Frozen Research Audit
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 * * * *'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/unified-frozen-research-audit.yml'
+permissions:
+  contents: read
+concurrency:
+  group: unified-frozen-research-audit
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: vars.CG_STORAGE_AUTHORIZED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout public research observations
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Checkout isolated private research storage
+        uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: private-storage
+      - name: Run frozen-protocol self-tests and independent audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          node private-storage/research/unified_frozen_audit/run.js . private-storage
+      - name: Persist only private research results
+        working-directory: private-storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "Observer Ladder"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- research/unified_frozen_audit/latest.json "research/unified_frozen_audit/journal/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          git commit -m "Record independent frozen research audit $GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >/dev/null
+          for attempt in 1 2 3 4 5; do
+            if git pull --rebase origin main >/dev/null 2>&1 && git push origin HEAD:main >/dev/null 2>&1; then
+              echo "Private frozen audit persisted successfully"
+              exit 0
+            fi
+            git rebase --abort >/dev/null 2>&1 || true
+            sleep 3
+          done
+          exit 1
