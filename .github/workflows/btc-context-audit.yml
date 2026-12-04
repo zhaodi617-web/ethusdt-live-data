@@ -1,0 +1,189 @@
+name: BTC Context Historical Audit
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: btc-context-historical-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: vars.CG_STORAGE_AUTHORIZED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: private-storage
+      - name: Compare BTC context against frozen V1 minute cohort
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, math, os, time, urllib.parse, urllib.request
+          from collections import Counter
+          from pathlib import Path
+          from statistics import mean
+          M = 60000
+          B = 15*M
+          THRESHOLD = .003
+          H = {2:5, 3:10, -2:60, -3:60}
+          ROOT = Path('private-storage')
+          SOURCE = ROOT/'research/v1_minute_audit/47252530892/results.jsonl'
+
+          def fetch_page(cursor):
+              q = urllib.parse.urlencode(dict(instId='BTC-USDT-SWAP', bar='15m', after=str(cursor), limit='100'))
+              url = 'https://www.okx.com/api/v5/market/history-candles?'+q
+              for attempt in range(4):
+                  try:
+                      req = urllib.request.Request(url, headers={'User-Agent':'ObserverLadder/1.0','Accept':'application/json'})
+                      with urllib.request.urlopen(req, timeout=20) as res:
+                          obj = json.load(res)
+                      if obj.get('code')!='0' or not obj.get('data'):
+                          raise ValueError('Invalid OKX response')
+                      page = {}
+                      for row in obj['data']:
+                          if len(row)<9: raise ValueError('Malformed candle')
+                          t = int(row[0]); p = float(row[4])
+                          if t%B or t>=cursor or not math.isfinite(p) or p<=0:
+                              raise ValueError('Invalid candle')
+                          if str(row[8])=='1':
+                              if t in page and page[t]!=p: raise ValueError('Conflicting candle')
+                              page[t]=p
+                      if not page: raise ValueError('No confirmed candles')
+                      return page
+                  except Exception:
+                      if attempt==3: raise
+                      time.sleep(2**attempt)
+
+          def history(rows):
+              lo = min(r['prediction_time_ms'] for r in rows)//B*B-5*B
+              cursor = max(r['prediction_time_ms'] for r in rows)//B*B
+              bars = {}
+              for _ in range(100):
+                  page = fetch_page(cursor)
+                  for t,p in page.items():
+                      if t in bars and bars[t]!=p: raise ValueError('Conflicting candle')
+                      bars[t]=p
+                  cursor=min(page)
+                  if cursor<=lo: return bars
+                  time.sleep(.4)
+              raise RuntimeError('Pagination limit exceeded')
+
+          def context(t, d, bars):
+              end=t//B*B
+              needed=[end-i*B for i in range(1,6)]
+              if any(x not in bars for x in needed): return None
+              r60=bars[end-B]/bars[end-5*B]-1
+              r15=bars[end-B]/bars[end-2*B]-1
+              state='OPPOSE' if d*r60<=-THRESHOLD else 'SUPPORT' if d*r60>=THRESHOLD else 'NEUTRAL'
+              return dict(btc_60m_pct=100*r60,btc_15m_pct=100*r15,context=state)
+
+          def stats(rows, fixed60=False):
+              if not rows:
+                  return dict(n=0,hits=0,misses=0,flats=0,hit_rate_pct=None,mean_signed_return_pct=None)
+              vals=[r['horizons'][str(60 if fixed60 else H[r['score']])] for r in rows]
+              c=Counter(v['result'] for v in vals)
+              n=c['HIT']+c['MISS']
+              return dict(
+                  n=len(rows),
+                  hits=c['HIT'],
+                  misses=c['MISS'],
+                  flats=c['FLAT'],
+                  hit_rate_pct=round(100*c['HIT']/n,4) if n else None,
+                  mean_signed_return_pct=round(mean((1 if r['score']>0 else -1)*v['return_pct'] for r,v in zip(rows,vals)),6)
+              )
+
+          def report(rows):
+              covered=[r for r in rows if r.get('context')]
+              kept=[r for r in covered if r['context']!='OPPOSE']
+              groups={'baseline_same_covered':covered,'keep_non_opposing':kept}
+              groups.update({k:[r for r in covered if r['context']==k] for k in ('SUPPORT','NEUTRAL','OPPOSE')})
+              return dict(
+                  total=len(rows),
+                  covered=len(covered),
+                  missing=len(rows)-len(covered),
+                  retention_pct=round(100*len(kept)/len(covered),4) if covered else None,
+                  adapted={k:stats(v) for k,v in groups.items()},
+                  fixed_60m={k:stats(v,True) for k,v in groups.items()}
+              )
+
+          def self_test():
+              t=10*B+1234
+              bars={i*B:100 for i in range(5,10)}
+              bars[9*B]=101
+              bars[10*B]=1
+              assert context(t,1,bars)['context']=='SUPPORT'
+              assert context(t,-1,bars)['context']=='OPPOSE'
+              del bars[6*B]
+              assert context(t,1,bars) is None
+              assert stats([])['hit_rate_pct'] is None
+
+          def main():
+              self_test()
+              rows=[json.loads(s) for s in SOURCE.read_text().splitlines() if s.strip()]
+              rows=sorted(
+                  [r for r in rows if r['status']=='OK' and r['version_group']=='restored'],
+                  key=lambda r:r['prediction_time_ms']
+              )
+              if len(rows)!=219 or len({r['prediction_time_ms'] for r in rows})!=219 or Counter(r['score'] for r in rows)!=Counter({2:87,3:14,-2:96,-3:22}):
+                  raise ValueError('Frozen V1 cohort changed')
+
+              bars=history(rows)
+              for r in rows:
+                  ctx=context(r['prediction_time_ms'],1 if r['score']>0 else -1,bars)
+                  if ctx:
+                      r.update(ctx)
+
+              if not any(r.get('context') for r in rows):
+                  raise RuntimeError('No usable BTC coverage')
+
+              groups={
+                  'all':rows,
+                  'first_half':rows[:109],
+                  'second_half':rows[109:]
+              }
+
+              for score in H:
+                  groups['score_'+str(score)]=[r for r in rows if r['score']==score]
+
+              summary=dict(
+                  research_only=True,
+                  source=str(SOURCE.relative_to(ROOT)),
+                  btc_symbol='BTC-USDT-SWAP',
+                  btc_bar='15m',
+                  threshold_pct=.3,
+                  horizons=H,
+                  groups={k:report(v) for k,v in groups.items()},
+                  warning='Historical exploration only. Threshold fixed before BTC data inspection; horizons selected from prior historical exploration. No causal proof, no trading costs or fills. Missing context excluded from paired comparisons and counted. Completed BTC candles only; no future data in context. Overlapping signals and market regime dependence remain.'
+              )
+
+              dst=ROOT/'research/btc_context_audit'/f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+              dst.mkdir(parents=True,exist_ok=False)
+              (dst/'summary.json').write_text(json.dumps(summary,indent=2)+'\n')
+              (dst/'results.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
+              print('BTC context research prepared; metrics stored privately')
+
+          if __name__=='__main__':
+              main()
+          PY
+      - name: Save private research only
+        working-directory: private-storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "Observer Ladder"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- "research/btc_context_audit/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/"
+          git commit -m "Add independent BTC context audit $GITHUB_RUN_ID" >/dev/null
+          for attempt in 1 2 3 4 5; do
+            if git pull --rebase origin main >/dev/null 2>&1 && git push origin HEAD:main >/dev/null 2>&1; then
+              echo "Private BTC context audit saved"
+              exit 0
+            fi
+            git rebase --abort >/dev/null 2>&1 || true
+            sleep 3
+          done
+          exit 1
