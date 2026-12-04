@@ -1,5 +1,5 @@
 name: CG2 Historical Minute Audit
-on:
+"on":
   workflow_dispatch:
 permissions:
   contents: read
@@ -26,7 +26,6 @@ jobs:
           from collections import Counter
           from pathlib import Path
           from datetime import datetime, timezone
-          
           M = 60_000
           HORIZONS = (5, 10, 15, 30, 45, 60)
           # Freeze the historical cohort already reviewed, not prospective samples.
@@ -35,13 +34,10 @@ jobs:
           EXPECTED = {'LEGACY_EARLY':87,'REVERSAL':14,'CONTINUATION':19,'CONFIRMED':48,'FORMAL_1_2':7}
           THRESHOLD = .003
           FLAT = .0005
-          
           def read_rows(path):
               return [json.loads(s) for s in path.read_text().splitlines() if s.strip()]
-          
           def ceil_minute(t):
               return ((t+M-1)//M)*M
-          
           def fetch_bars(end):
               params = urllib.parse.urlencode({'instId':'ETH-USDT-SWAP','bar':'1m','after':str(end),'limit':'100'})
               url = 'https://www.okx.com/api/v5/market/history-candles?' + params
@@ -69,7 +65,6 @@ jobs:
                       if attempt == 2:
                           raise
                       time.sleep(2**attempt)
-          
           def evaluate(p,bars):
               t = int(p['prediction_time_ms']); ref = float(p['reference_price']); d = p['direction']
               if d not in (-1,1): raise ValueError('Invalid direction')
@@ -93,7 +88,6 @@ jobs:
                       interval = [(ts-t)/1000,(ts+M-t)/1000]
                       break
               return {'prediction_time_ms':t,'status':'OK','horizons':outcomes,'first_touch_in_complete_1m_bars':first,'first_touch_interval_seconds':interval,'mfe_pct':max(0,max(d*((bars[x][0] if d==1 else bars[x][1])/ref-1)*100 for x in full)),'mae_pct':max(0,max(-d*((bars[x][1] if d==1 else bars[x][0])/ref-1)*100 for x in full)),'complete_bars':len(full)}
-          
           def self_test():
               t=M+1000
               end=ceil_minute(t+60*M)
@@ -110,7 +104,6 @@ jobs:
                   assert evaluate(p,b)['first_touch_in_complete_1m_bars']=='BOTH_UNKNOWN'
                   del b[3*M]
                   assert evaluate(p,b)['status']=='MISSING_CANDLES'
-          
           def cohort(root):
               state=json.loads((root/'research/cg2_alert/state.json').read_text())
               result=[]
@@ -136,7 +129,6 @@ jobs:
                   result.append({'id':'formal:'+str(t),'prediction_time_ms':t,'observed_at_ms':t,'reference_price':p['reference_price'],'direction':d,'group':'FORMAL_1_2','original_15m_based_result':lookup[t]['result']})
               if dict(Counter(p['group'] for p in result))!=EXPECTED or len({p['id'] for p in result})!=len(result): raise ValueError('Frozen cohort differs from expected')
               return sorted(result,key=lambda p:p['prediction_time_ms'])
-          
           def summarize(rows):
               ok=[r for r in rows if r['status']=='OK']
               def counts(h):
@@ -144,7 +136,6 @@ jobs:
                   n=c['HIT']+c['MISS']
                   return {'hits':c['HIT'],'misses':c['MISS'],'flats':c['FLAT'],'direction_hit_rate_pct':round(100*c['HIT']/n,4) if n else None}
               return {'n':len(rows),'coverage':dict(Counter(r['status'] for r in rows)),'original_same_covered':dict(Counter(r['original_15m_based_result'] for r in ok)),'horizons':{str(h):counts(h) for h in HORIZONS},'path':dict(Counter(r['first_touch_in_complete_1m_bars'] for r in ok))}
-          
           def main():
               self_test()
               root=Path('private-storage')
@@ -169,7 +160,6 @@ jobs:
               (dst/'results.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
               if not any(r['status']=='OK' for r in rows): raise RuntimeError('No usable candles')
               print('Independent audit saved in private workspace')
-          
           if __name__=='__main__': main()
           PY
       - name: Save isolated private research results
