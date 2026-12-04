@@ -30,7 +30,7 @@ jobs:
           ref: main
           token: ${{ secrets.PRIVATE_DATA_TOKEN }}
           path: private-storage
-      - name: Run frozen-protocol self-tests and independent audit
+      - name: Run frozen-protocol self-tests, independent audit and fixed checkpoint review
         shell: bash
         run: |
           set -euo pipefail
