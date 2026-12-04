@@ -1,0 +1,211 @@
+name: Observer Ladder OI Reflexivity Audit
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 */6 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: observer-oi-reflexivity-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: vars.CG_STORAGE_AUTHORIZED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: private-storage
+      - name: Frozen prospective OI audit (private only)
+        working-directory: private-storage
+        run: |
+          python3 - <<'PY'
+          import json, math, time, bisect, statistics
+          from pathlib import Path
+
+          POLICY = {
+              'version': 'oi_reflexivity_1.0_frozen',
+              'oi_growth_pct': 0.4, 'horizon_ms': 900000,
+              'flat_return': 0.0005, 'match_ms': 90000,
+              'max_source_age_ms': 1200000, 'max_quote_age_ms': 600000,
+              'max_oi_age_ms': 600000, 'entry_exit_wait_ms': 360000,
+              'min_decision_spacing_ms': 1500000,
+              'settlement_wait_ms': 2700000,
+              'cost_scenarios_bp': [5, 10, 20],
+              'primary': 'prior_15m_down_and_oi_growth_ge_0.4pct',
+              'target_directional_samples': 300,
+              'minimum_days': 30,
+              'simulation_only': True, 'telegram_enabled': False,
+              'live_order_allowed': False,
+          }
+          now = int(time.time()*1000)
+          root = Path('research/oi_reflexivity_audit')
+          state_path = root/'state.json'
+          source = Path('models/cg_v2/cg_direction_v2_observations.jsonl')
+          root.mkdir(parents=True, exist_ok=True)
+          if state_path.exists():
+              state = json.loads(state_path.read_text())
+              if state['policy'] != POLICY:
+                  raise RuntimeError('Frozen policy mismatch; use a new version and state path')
+          else:
+              state = {'policy': POLICY, 'activated_at_ms': now,
+                       'records': [], 'summary': {}}
+          activation = state['activated_at_ms']
+          def finite(v):
+              return isinstance(v, (int,float)) and not isinstance(v,bool) and math.isfinite(v)
+          def sign(v):
+              return (v>0)-(v<0)
+          def fresh(v,t,age):
+              return finite(v) and 0 <= t-v <= age
+          def outcome(r,d):
+              return 'FLAT' if abs(r)<=POLICY['flat_return'] else ('HIT' if r*d>0 else 'MISS')
+          # A malformed source is a failure, not a silent partial audit.
+          raw = [json.loads(line) for line in source.read_text().splitlines() if line.strip()]
+          raw.sort(key=lambda x: x.get('observed_at_ms',0))
+          quotes = {}
+          candidates = []
+          for x in raw:
+              c = x.get('candidate') or {}; f = c.get('features') or {}; g = c.get('advanced_features') or {}
+              t = x.get('calculated_at_ms'); qt = c.get('reference_market_time_ms'); p = c.get('reference_price')
+              obs = x.get('observed_at_ms'); period = g.get('cvd_period_start_ms')
+              if not all(map(finite,[t,qt,p,obs])) or p<=0 or not fresh(qt,t,POLICY['max_quote_age_ms']) or not (t<=obs<=now):
+                  continue
+              # Use only observed market snapshots; duplicates retain first value.
+              quotes.setdefault(qt,p)
+              if not x.get('model_inputs_usable') or c.get('rule_version')!='1.2':
+                  continue
+              oi = f.get('all_oi_change_1h_pct'); mom = f.get('price_return_15m_pct')
+              if not all(map(finite,[oi,mom,period])) or not mom:
+                  continue
+              if period < activation or t < activation or period+1800000>t:
+                  continue
+              if not fresh(g.get('source_collected_at_ms'),t,POLICY['max_source_age_ms']) or not fresh(c.get('cg_oi_snapshot_ms'),t,POLICY['max_oi_age_ms']):
+                  continue
+              candidates.append({'period_ms':period,'decision_ms':t,'reference_ms':qt,
+                  'reference_price':p,'oi_pct':oi,'prior_price_pct':mom,
+                  'reverse_direction':-sign(mom),'oi_high':oi>=POLICY['oi_growth_pct'],
+                  'status':'PENDING'})
+          records = state['records']
+          seen = {r['period_ms'] for r in records}
+          last_t = max((r['decision_ms'] for r in records),default=activation-POLICY['min_decision_spacing_ms'])
+          # First eligible observation of each new closed period, never choose by outcome.
+          # Periods that arrive out of order after an accepted newer decision are not backfilled.
+          for r in sorted(candidates,key=lambda x:x['decision_ms']):
+              if r['period_ms'] in seen or r['decision_ms'] < last_t+POLICY['min_decision_spacing_ms']:
+                  continue
+              records.append(r); seen.add(r['period_ms']); last_t=r['decision_ms']
+          times = sorted(quotes)
+          latest = times[-1] if times else 0
+          def nearest(target,tol):
+              i=bisect.bisect_left(times,target)
+              choices=times[max(0,i-1):i+1]
+              if not choices: return None
+              q=min(choices,key=lambda v:(abs(v-target),v))
+              return (q,quotes[q]) if abs(q-target)<=tol else None
+          def first_after(target,wait):
+              i=bisect.bisect_left(times,target)
+              if i==len(times) or times[i]-target>wait: return None
+              q=times[i]; return q,quotes[q]
+          for r in records:
+              if r['status']!='PENDING': continue
+              t=r['decision_ms']; d=r['reverse_direction']
+              # Wait for all matching windows to close. Never select an endpoint by return.
+              if now<t+POLICY['settlement_wait_ms'] or latest<t+POLICY['settlement_wait_ms']:
+                  continue
+              target=t+POLICY['horizon_ms']
+              r['target_ms']=target
+              y=nearest(target,POLICY['match_ms'])
+              if y:
+                  q,p=y; ret=p/r['reference_price']-1
+                  r.update(status='VERIFIED', endpoint_ms=q, endpoint_price=p,
+                           raw_return=ret, reverse_result=outcome(ret,d),
+                           follow_result=outcome(ret,-d))
+              else:
+                  r['status']='MISSING_ENDPOINT'
+              # Independent delayed-fill proxy: no assumed fill at the old reference quote.
+              entry=first_after(t,POLICY['entry_exit_wait_ms'])
+              if entry:
+                  exit_=first_after(entry[0]+POLICY['horizon_ms'],POLICY['entry_exit_wait_ms'])
+                  if exit_:
+                      gross=d*(exit_[1]/entry[1]-1)*10000
+                      r.update(proxy_entry_ms=entry[0],proxy_entry_price=entry[1],
+                               proxy_exit_ms=exit_[0],proxy_exit_price=exit_[1],
+                               proxy_gross_bp=gross,proxy_status='MATCHED')
+                  else: r['proxy_status']='MISSING_EXIT'
+              else: r['proxy_status']='MISSING_ENTRY'
+          def wilson(h,n):
+              if not n: return None
+              z=1.95996398454; p=h/n; den=1+z*z/n
+              mid=(p+z*z/(2*n))/den
+              radius=z*math.sqrt((p*(1-p)+z*z/(4*n))/n)/den
+              return [round(100*(mid-radius),2),round(100*(mid+radius),2)]
+          def stats(rows):
+              h=sum(r.get('reverse_result')=='HIT' for r in rows)
+              m=sum(r.get('reverse_result')=='MISS' for r in rows)
+              f=sum(r.get('reverse_result')=='FLAT' for r in rows)
+              n=h+m; px=[r['proxy_gross_bp'] for r in rows if r.get('proxy_status')=='MATCHED']
+              return {'events':len(rows),'hit':h,'miss':m,'flat':f,
+                      'pending':sum(r['status']=='PENDING' for r in rows),
+                      'missing_endpoint':sum(r['status']=='MISSING_ENDPOINT' for r in rows),
+                      'directional_n':n,'reverse_rate_pct':round(h/n*100,2) if n else None,
+                      'follow_rate_pct':round(m/n*100,2) if n else None,
+                      'wilson_95_pct_unadjusted':wilson(h,n),'proxy_n':len(px),
+                      'proxy_mean_gross_bp':round(statistics.mean(px),4) if px else None,
+                      'proxy_mean_net_bp':{str(c):round(statistics.mean(px)-c,4) if px else None for c in POLICY['cost_scenarios_bp']}}
+          groups = {'all_price_reversal': records,
+                    'oi_high': [r for r in records if r['oi_high']],
+                    'oi_low': [r for r in records if not r['oi_high']]}
+          for d,name in [(1,'prior_down'),(-1,'prior_up')]:
+              subset=[r for r in records if r['reverse_direction']==d]
+              groups[name+'_all']=subset
+              groups[name+'_oi_high']=[r for r in subset if r['oi_high']]
+              groups[name+'_oi_low']=[r for r in subset if not r['oi_high']]
+              for band,lo,hi in [('small',0,.15),('medium',.15,.5),('large',.5,float('inf'))]:
+                  for high in [True,False]:
+                      groups[name+'_'+band+('_high' if high else '_low')]=[r for r in subset if r['oi_high']==high and lo<=abs(r['prior_price_pct'])<hi]
+          results={k:stats(v) for k,v in groups.items()}
+          weeks={}
+          for r in records:
+              w=int((r['decision_ms']-activation)//604800000)
+              weeks.setdefault(w,[]).append(r)
+          primary=results['prior_down_oi_high']; days=(now-activation)/86400000
+          state['summary']={'groups':results,
+              'primary_coverage_pct':round(100*len(groups['prior_down_oi_high'])/len(records),2) if records else None,
+              'weekly_primary':{str(w):stats([r for r in v if r['oi_high'] and r['reverse_direction']==1]) for w,v in sorted(weeks.items())},
+              'checkpoint_ready':primary['directional_n']>=POLICY['target_directional_samples'] and days>=POLICY['minimum_days'],
+              'warning':'Prospective shadow only. Same-subset pure reversal is identical; compare conditional high vs low and strata. Wilson intervals ignore residual serial dependence. Delayed snapshot proxy is not a fill or net account PnL. No automatic promotion.'}
+          # Stable serialization: unchanged results do not create commits.
+          tmp=state_path.with_suffix('.tmp')
+          tmp.write_text(json.dumps(state,ensure_ascii=False,sort_keys=True,indent=2)+'\n')
+          tmp.replace(state_path)
+          print('Private OI audit completed; no Telegram and no trade execution.')
+          PY
+      - name: Save isolated private audit state
+        working-directory: private-storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          file=research/oi_reflexivity_audit/state.json
+          git config user.name 'Observer Ladder'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- "$file"
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m 'Save isolated OI reflexivity audit state'
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            if ! git rebase origin/main; then
+              git rebase --abort || true
+              exit 1
+            fi
+            if git push origin HEAD:main; then exit 0; fi
+            sleep 3
+          done
+          exit 1
