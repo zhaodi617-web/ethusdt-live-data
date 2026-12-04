@@ -1,10 +1,10 @@
 {
   "model": "observer_v1_r_shadow_v0",
   "rule_version": "1.1_long_horizon",
-  "evaluated_at_utc": "2026-12-04T07:11:08.208000+00:00",
+  "evaluated_at_utc": "2026-12-04T07:16:10.877000+00:00",
   "predictions_total": 554,
   "new_predictions": 0,
-  "new_verifications": 0,
+  "new_verifications": 3,
   "by_horizon": {
     "15": {
       "hits": 210,
@@ -29,24 +29,24 @@
     },
     "60": {
       "hits": 176,
-      "misses": 202,
+      "misses": 203,
       "flats": 39,
       "abstains": 135,
-      "direction_hit_rate_pct": 46.56
+      "direction_hit_rate_pct": 46.44
     },
     "120": {
-      "hits": 65,
+      "hits": 66,
       "misses": 91,
       "flats": 5,
       "abstains": 87,
-      "direction_hit_rate_pct": 41.67
+      "direction_hit_rate_pct": 42.04
     },
     "180": {
-      "hits": 70,
+      "hits": 71,
       "misses": 87,
       "flats": 6,
       "abstains": 84,
-      "direction_hit_rate_pct": 44.59
+      "direction_hit_rate_pct": 44.94
     }
   },
   "warning": "Research only. V1.3 untouched. 120m/180m are prospective experiments. Verification may lag target by up to 15m. No fills or net PnL."
