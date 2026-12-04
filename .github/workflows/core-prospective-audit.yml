@@ -1,0 +1,206 @@
+name: Core Prospective Audit
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: core-prospective-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: vars.CG_STORAGE_AUTHORIZED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout public history
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Checkout private research storage
+        uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: private-storage
+      - name: Audit fixed prospective candidates
+        run: |
+          python3 - <<'PY'
+          import json, math, os, time, urllib.parse, urllib.request
+          from collections import Counter, defaultdict
+          from pathlib import Path
+          from datetime import datetime, timezone
+
+          M = 60000
+          LIMIT = 100
+          START_CG1 = 1796353200000  # 2026-12-04 03:00 UTC (existing protocol)
+          START_NEW = 1796356800000  # 2026-12-04 04:00 UTC
+          FLAT = .0005
+          VALID = ('HIT','MISS','FLAT')
+
+          def read_rows(path):
+              return [json.loads(s) for s in Path(path).read_text().splitlines() if s.strip()]
+
+          def ceil_minute(t):
+              return ((t+M-1)//M)*M
+
+          def fetch_bars(end):
+              params=urllib.parse.urlencode({'instId':'ETH-USDT-SWAP','bar':'1m','after':str(end),'limit':'100'})
+              url='https://www.okx.com/api/v5/market/history-candles?'+params
+              for attempt in range(3):
+                  try:
+                      req=urllib.request.Request(url,headers={'User-Agent':'ObserverLadder/1.0','Accept':'application/json'})
+                      with urllib.request.urlopen(req,timeout=15) as res:
+                          obj=json.load(res)
+                      if obj.get('code')!='0' or not isinstance(obj.get('data'),list): raise ValueError('Invalid response')
+                      bars={}
+                      for row in obj['data']:
+                          if len(row)<9 or str(row[8])!='1': continue
+                          ts=int(row[0]); o,h,l,c=map(float,row[1:5])
+                          if ts%M or ts>=end or not all(math.isfinite(x) and x>0 for x in (o,h,l,c)) or not l<=min(o,c)<=max(o,c)<=h: raise ValueError('Invalid candle')
+                          if ts in bars and bars[ts]!=(h,l,c): raise ValueError('Conflicting duplicate')
+                          bars[ts]=(h,l,c)
+                      time.sleep(.3)
+                      return bars
+                  except Exception:
+                      if attempt==2: raise
+                      time.sleep(2**attempt)
+
+          def classify(change,d):
+              if abs(change)<=FLAT: return 'FLAT'
+              return 'HIT' if change*d>0 else 'MISS'
+
+          def evaluate(p,bars):
+              t=p['t']; h=p['h']; d=p['d']; ref=float(p['price']); end=ceil_minute(t+h*M)
+              if not math.isfinite(ref) or ref<=0 or d not in (-1,1): raise ValueError('Invalid prediction')
+              full=list(range(ceil_minute(t),t+h*M-M+1,M))
+              if end-M not in bars: return {'minute':'MISSING_ENDPOINT'}
+              change=bars[end-M][2]/ref-1
+              out={'minute':classify(change,d),'return_pct':100*change,'minute_endpoint_ms':end,'lag_seconds':(end-t-h*M)/1000}
+              prev=t//M*M
+              if prev-M in bars and prev-16*M in bars:
+                  prior=bars[prev-M][2]/bars[prev-16*M][2]-1
+                  out['prior_15m_baseline']=classify(change,1 if prior>0 else -1) if prior!=0 else 'ABSTAIN'
+              if not full or any(x not in bars for x in full):
+                  out['path']='MISSING_PATH'; return out
+              out['path']='NONE'
+              fav=[]; bad=[]
+              for s in full:
+                  high,low,_=bars[s]
+                  f=(high/ref-1)*100 if d==1 else (1-low/ref)*100
+                  b=(1-low/ref)*100 if d==1 else (high/ref-1)*100
+                  fav.append(f); bad.append(b)
+                  if out['path']=='NONE' and (f>=.3 or b>=.3):
+                      out['path']='BOTH_UNKNOWN' if f>=.3 and b>=.3 else 'TARGET_FIRST' if f>=.3 else 'REVERSE_FIRST'
+                      out['touch_interval_seconds']=[(s-t)/1000,(s+M-t)/1000]
+              out['mfe_pct']=max(0,*fav); out['mae_pct']=max(0,*bad)
+              return out
+
+          def self_test():
+              t=M+1000; end=ceil_minute(t+10*M)
+              b={s:(100.1,99.9,100) for s in range(M,end,M)}
+              b[end-M]=(100.5,99.9,100.4); b[2*M]=(100.5,99.9,100.4)
+              p={'t':t,'h':10,'d':1,'price':100}
+              r=evaluate(p,b); assert r['minute']=='HIT' and r['path']=='TARGET_FIRST' and r['lag_seconds']==59
+              p['d']=-1; assert evaluate(p,b)['minute']=='MISS' and evaluate(p,b)['path']=='REVERSE_FIRST'
+              b[2*M]=(100.5,99.5,100); assert evaluate(p,b)['path']=='BOTH_UNKNOWN'
+              del b[end-M]; assert evaluate(p,b)['minute']=='MISSING_ENDPOINT'
+
+          def counts(values):
+              c=Counter(values); n=c['HIT']+c['MISS']
+              return {'counts':dict(c),'n_directional':n,'hit_rate_pct':round(100*c['HIT']/n,4) if n else None}
+
+          def unique(rows):
+              rows=sorted(rows,key=lambda x:(x['t'],x['id']))
+              if len({x['id'] for x in rows})!=len(rows): raise ValueError('Duplicate candidate id')
+              return rows
+
+          def rec(t,h,d,price,id): return {'t':int(t),'h':h,'d':d,'price':price,'id':str(id)}
+
+          def cohort(rows,now,original=None):
+              rows=unique(rows); results=[]; effective=0; blocked=False
+              for p in rows:
+                  if effective>=LIMIT: break
+                  r=dict(p); t=p['t']; end=ceil_minute(t+p['h']*M)
+                  if original is not None:
+                      r['primary']=original.get(t,{}).get('result','PENDING')
+                  if end>now: r['minute']='PENDING'
+                  else:
+                      try: r.update(evaluate(p,fetch_bars(end)))
+                      except Exception: r['minute']='FETCH_OR_VALIDATION_FAILED'
+                  if original is None: r['primary']=r['minute']
+                  if r['primary'] in ('HIT','MISS'): effective+=1
+                  elif r['primary'] not in ('FLAT','UNVERIFIABLE'): blocked=True
+                  results.append(r)
+              primary=counts(x['primary'] for x in results)
+              dir_rows=[x for x in results if x['primary'] in ('HIT','MISS')]
+              split=[counts(x['primary'] for x in dir_rows[:50]),counts(x['primary'] for x in dir_rows[50:100])]
+              return results,{'candidate_total':len(rows),'rows_in_prefix':len(results),'primary':primary,'first_50':split[0],'next_50':split[1],'sample_complete':effective==LIMIT and not blocked,'missing_or_pending_before_completion':blocked,'minute_companion':counts(x['minute'] for x in results),'prior_15m_baseline_same_candidate_times':counts(x.get('prior_15m_baseline','UNAVAILABLE') for x in results),'path':dict(Counter(x.get('path','UNAVAILABLE') for x in results))}
+
+          def cg1_baseline(pred,ver,bars,rows,now):
+              # Original CG1 protocol: same original 15m endpoint; all contemporaneous opportunities.
+              end=rows[-1]['t'] if rows and sum(r['primary'] in ('HIT','MISS') for r in rows)>=LIMIT else now
+              M15=15*M; prices={int(x['time'])+M15:float(x['close']) for x in bars if x.get('confirmed') is True}
+              groups=defaultdict(lambda:[[],[]]); all_out=[]; other=[]; unverified=0
+              for p in pred:
+                  t=int(p['prediction_time_ms'])
+                  if not START_CG1<=t<=end or p.get('rule_version')!='1.0': continue
+                  v=ver.get(t,{})
+                  if not isinstance(v.get('return_pct'),(int,float)):
+                      unverified+=1; continue
+                  ret=v['return_pct']/100; outcome={'DOWN':'HIT','UP':'MISS','FLAT':'FLAT'}.get(v.get('market_direction'),classify(ret,-1))
+                  all_out.append(outcome); is_candidate=p.get('score')==-4 and p.get('signal')=='CG_DOWN'
+                  if not is_candidate: other.append(outcome)
+                  b=t//M15*M15
+                  if b not in prices or b-4*M15 not in prices or outcome=='FLAT': continue
+                  prior=prices[b]/prices[b-4*M15]-1
+                  key=(datetime.fromtimestamp(t/1000,timezone.utc).date().isoformat(),(prior>0)-(prior<0))
+                  groups[key][0 if is_candidate else 1].append(outcome)
+              n=hits=0; expected=0
+              for d,o in groups.values():
+                  if not d or not o: continue
+                  n+=len(d); hits+=d.count('HIT'); expected+=len(d)*o.count('HIT')/len(o)
+              return {'all_always_down':counts(all_out),'non_candidate_always_down':counts(other),'unverified_or_pending':unverified,'matched_candidate_n':n,'matched_candidate_hits':hits,'matched_control_expected_hits':expected,'matched_control_pct':100*expected/n if n else None,'matched_candidate_pct':100*hits/n if n else None}
+
+          def main():
+              self_test(); now=int(time.time()*1000); root=Path('private-storage'); cg=root/'models/cg_v1'
+              vp=read_rows('observer_early_predictions.jsonl'); cp=read_rows(cg/'cg_direction_v1_predictions.jsonl'); cv=read_rows(cg/'cg_direction_v1_verifications.jsonl')
+              ver={int(x['prediction_time_ms']):x for x in cv}
+              if len(ver)!=len(cv): raise ValueError('Duplicate original verifications')
+              es=json.loads((root/'research/cg2_alert/state.json').read_text())['events']
+              v=[rec(p['prediction_time'],10,1,p['reference_price'],p['prediction_time']) for p in vp if p.get('model')=='observer_early_v1' and p.get('rule_version')=='1.0_restored_2026_11_24' and p.get('score')==3 and p.get('signal')=='EARLY_UP' and p.get('simulation_only') is True and int(p['prediction_time'])>=START_NEW]
+              c=[rec(p['prediction_time_ms'],60,-1,p['reference_price'],p['prediction_time_ms']) for p in cp if p.get('model')=='cg_direction_v1' and p.get('rule_version')=='1.0' and p.get('score')==-4 and p.get('signal')=='CG_DOWN' and p.get('simulation_only') is True and int(p['prediction_time_ms'])>=START_CG1]
+              g=[rec(int(e['target_time_ms'])-60*M,60,int(e['direction']),e['price'],e['id']) for e in es if e.get('level')=='EARLY' and e.get('early_type')=='REVERSAL' and e.get('position_filter_version')=='early_position_1.1' and int(e['target_time_ms'])-60*M>=START_NEW and e.get('direction') in (-1,1)]
+              out=[]; report={}
+              for name,items,original in [('V1_UP_3_10M',v,None),('CG1_DOWN_4_60M',c,ver),('CG2_REVERSAL_60M',g,None)]:
+                  rows,s=cohort(items,now,original)
+                  if original is not None: s['original_protocol_baseline']=cg1_baseline(cp,ver,read_rows('v3_archive_15m.jsonl'),rows,now)
+                  for row in rows: row['candidate']=name
+                  out.extend(rows); report[name]=s
+              dst=root/'research/prospective_core_audit'/f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+              dst.mkdir(parents=True,exist_ok=False)
+              (dst/'summary.json').write_text(json.dumps({'research_only':True,'asof_ms':now,'cg1_start_ms':START_CG1,'v1_cg2_start_ms':START_NEW,'target_directional_per_candidate':LIMIT,'groups':report,'warning':'CG1 original 15m primary preserved; minute companion separate. V1/CG2 minute primary. Candidate-time baseline is not a non-signal market control. No live fills or net PnL. Repeated looks are monitoring only; not final tests. Missing primary results block sample completion; CG2 state retention must be checked.'},indent=2)+'\n')
+              (dst/'results.jsonl').write_text(''.join(json.dumps(x)+'\n' for x in out))
+              print('Private prospective audit prepared')
+
+          if __name__=='__main__': main()
+          PY
+      - name: Save isolated private research results
+        working-directory: private-storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "Observer Ladder"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- "research/prospective_core_audit/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/"
+          git commit -m "Add independent core prospective audit $GITHUB_RUN_ID" >/dev/null
+          for attempt in 1 2 3 4 5; do
+            if git pull --rebase origin main >/dev/null 2>&1 && git push origin HEAD:main >/dev/null 2>&1; then
+              echo "Private core prospective audit saved"
+              exit 0
+            fi
+            git rebase --abort >/dev/null 2>&1 || true
+            sleep 3
+          done
+          exit 1
