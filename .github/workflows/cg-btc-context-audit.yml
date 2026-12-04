@@ -1,0 +1,162 @@
+name: CG BTC Context Historical Audit
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cg-btc-context-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: vars.CG_STORAGE_AUTHORIZED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: private-storage
+      - name: Audit frozen CG1 and CG2 records
+        run: |
+          python3 - <<'PY'
+          import json, math, os, time, urllib.parse, urllib.request
+          from pathlib import Path
+          from collections import Counter
+          from statistics import mean
+          ROOT=Path('private-storage')
+          B=900000
+          LIMIT=.3
+          SOURCES={
+              'CG1':'research/cg1_1m_audit/47251195411/results.jsonl',
+              'CG2':'research/cg2_minute_audit/47255735650/results.jsonl'
+          }
+          EXPECTED={'CG1':92,'CG2':175}
+          EXPECTED_CG2={'FORMAL_1_2':7,'LEGACY_EARLY':87,'REVERSAL':14,'CONTINUATION':19,'CONFIRMED':48}
+
+          def fetch(cursor):
+              q=urllib.parse.urlencode(dict(instId='BTC-USDT-SWAP',bar='15m',after=str(cursor),limit='100'))
+              for attempt in range(4):
+                  try:
+                      req=urllib.request.Request('https://www.okx.com/api/v5/market/history-candles?'+q,headers={'User-Agent':'ObserverLadder/1.0'})
+                      with urllib.request.urlopen(req,timeout=20) as f:
+                          obj=json.load(f)
+                      if obj.get('code')!='0': raise ValueError('OKX error')
+                      page={}
+                      for row in obj['data']:
+                          if len(row)<9: raise ValueError('Malformed candle')
+                          if str(row[8])!='1': continue
+                          t,p=int(row[0]),float(row[4])
+                          if t%B or t>=cursor or not math.isfinite(p) or p<=0: raise ValueError('Invalid candle')
+                          if t in page and page[t]!=p: raise ValueError('Conflicting candle')
+                          page[t]=p
+                      if not page: raise ValueError('Empty confirmed page')
+                      return page
+                  except Exception:
+                      if attempt==3: raise
+                      time.sleep(2**attempt)
+
+          def history(rows):
+              lo=min(r['prediction_time_ms'] for r in rows)//B*B-5*B
+              cursor=max(r['prediction_time_ms'] for r in rows)//B*B
+              bars={}
+              for _ in range(100):
+                  page=fetch(cursor)
+                  for t,p in page.items():
+                      if t in bars and bars[t]!=p: raise ValueError('Conflicting history')
+                      bars[t]=p
+                  cursor=min(page)
+                  if cursor<=lo: return bars
+                  time.sleep(.4)
+              raise RuntimeError('Incomplete pagination')
+
+          def context(t,bars):
+              e=t//B*B
+              if any(e-i*B not in bars for i in range(1,6)): return None
+              return (100*(bars[e-B]/bars[e-2*B]-1),100*(bars[e-B]/bars[e-5*B]-1))
+
+          def metrics(rows):
+              c=Counter(r['horizons']['60']['result'] for r in rows)
+              n=c['HIT']+c['MISS']
+              v=[r['direction']*r['horizons']['60']['return_pct'] for r in rows]
+              return dict(n=len(rows),hits=c['HIT'],misses=c['MISS'],flats=c['FLAT'],hit_rate_pct=100*c['HIT']/n if n else None,mean_signed_return_pct=mean(v) if v else None,sum_signed_return_pct=sum(v),mean_mae_pct=mean(r['mae_pct'] for r in rows) if rows else None,reverse_first=sum(r['first_touch_in_complete_1m_bars']=='REVERSE_FIRST' for r in rows))
+
+          def report(rows):
+              a=[r for r in rows if 'btc_60m_pct' in r]
+              rules={
+                  '60m':lambda r:r['direction']*r['btc_60m_pct']<=-LIMIT,
+                  '15m':lambda r:r['direction']*r['btc_15m_pct']<=-LIMIT,
+                  'either':lambda r:r['direction']*r['btc_60m_pct']<=-LIMIT or r['direction']*r['btc_15m_pct']<=-LIMIT,
+                  'both':lambda r:r['direction']*r['btc_60m_pct']<=-LIMIT and r['direction']*r['btc_15m_pct']<=-LIMIT
+              }
+              out=dict(total=len(rows),covered=len(a),missing=len(rows)-len(a),baseline=metrics(a),rules={})
+              for k,f in rules.items():
+                  keep=metrics([r for r in a if not f(r)])
+                  reject=metrics([r for r in a if f(r)])
+                  out['rules'][k]=dict(keep=keep,reject=reject,retention_pct=100*keep['n']/len(a) if a else None,mean_per_original_opportunity_pct=keep['sum_signed_return_pct']/len(a) if a else None)
+              return out
+
+          def self_test():
+              bars={i*B:100.0 for i in range(5,10)}
+              bars[9*B]=101.0
+              bars[10*B]=1.0
+              a,b=context(10*B+1234,bars)
+              assert abs(a-1)<1e-9 and abs(b-1)<1e-9
+              del bars[6*B]
+              assert context(10*B+1234,bars) is None
+              assert report([])['baseline']['hit_rate_pct'] is None
+              r=dict(direction=-1,btc_15m_pct=1,btc_60m_pct=1,horizons={'60':{'result':'MISS','return_pct':1}},mae_pct=1.1,first_touch_in_complete_1m_bars='REVERSE_FIRST')
+              assert report([r])['rules']['both']['reject']['misses']==1
+
+          def main():
+              self_test()
+              rows=[]
+              for model,path in SOURCES.items():
+                  a=[json.loads(s) for s in (ROOT/path).read_text().splitlines() if s.strip()]
+                  if len(a)!=EXPECTED[model] or any(r['status']!='OK' for r in a): raise ValueError('Frozen source mismatch')
+                  if model=='CG2' and Counter(r['group'] for r in a)!=Counter(EXPECTED_CG2): raise ValueError('CG2 groups changed')
+                  ids=[str(r['prediction_time_ms']) if model=='CG1' else r['id'] for r in a]
+                  if len(set(ids))!=len(a): raise ValueError('Duplicate ids')
+                  for r in a:
+                      r['audit_model']=model
+                      if model=='CG1': r.update(group='CG1_DOWN_4',direction=-1)
+                      if r['direction'] not in (-1,1) or r['horizons']['60']['result'] not in ('HIT','MISS','FLAT'): raise ValueError('Invalid source')
+                  rows.extend(a)
+              bars=history(rows)
+              for r in rows:
+                  c=context(r['prediction_time_ms'],bars)
+                  if c is not None: r.update(btc_15m_pct=c[0],btc_60m_pct=c[1])
+              groups={}
+              for k in sorted({r['group'] for r in rows}):
+                  a=sorted([r for r in rows if r['group']==k],key=lambda r:r['prediction_time_ms'])
+                  mid=len(a)//2
+                  groups[k]=dict(all=report(a),first_half=report(a[:mid]),second_half=report(a[mid:]),up=report([r for r in a if r['direction']==1]),down=report([r for r in a if r['direction']==-1]))
+              missing=sum('btc_60m_pct' not in r for r in rows)
+              summary=dict(research_only=True,threshold_pct=LIMIT,horizon_minutes=60,expected=EXPECTED,covered=len(rows)-missing,missing=missing,groups=groups,warning='Historical exploratory audit. BTC uses confirmed 15m candles before original prediction time. CG2 groups may overlap; never pool rates. Same covered cohort comparisons only. No transaction costs or fills. Overlapping market opportunities are not independent.')
+              dst=ROOT/'research/cg_btc_context_audit'/f"{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}"
+              dst.mkdir(parents=True,exist_ok=False)
+              (dst/'summary.json').write_text(json.dumps(summary,indent=2)+'\n')
+              (dst/'results.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
+              if missing==len(rows): raise RuntimeError('No BTC coverage')
+              print('CG BTC audit prepared privately')
+
+          if __name__=='__main__': main()
+          PY
+      - name: Save private research only
+        working-directory: private-storage
+        run: |
+          set -euo pipefail
+          git config user.name "Observer Ladder"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- "research/cg_btc_context_audit/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT/"
+          git commit -m "Add independent CG BTC context audit $GITHUB_RUN_ID" >/dev/null
+          for attempt in 1 2 3 4 5; do
+            if git pull --rebase origin main >/dev/null 2>&1 && git push origin HEAD:main >/dev/null 2>&1; then
+              echo "Private CG BTC audit saved"
+              exit 0
+            fi
+            git rebase --abort >/dev/null 2>&1 || true
+            sleep 3
+          done
+          exit 1
