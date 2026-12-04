@@ -54,6 +54,7 @@ jobs:
           VERSION = 'cg2_alert_1.0'
           POSITION_VERSION = 'early_position_1.1'
           LEGACY_POSITION_VERSION = 'early_position_1.0'
+          DELIVERY_POLICY = 'cg2_reversal_confirmed_only_1.0'
           M15, M30, HOUR = 900000, 1800000, 3600000
           NOW = int(time.time()*1000)
           root = Path('private-storage')
@@ -178,6 +179,11 @@ jobs:
               state['notification_policy_version']=POSITION_VERSION
               state['notification_policy_activated_at_ms']=NOW
 
+          # Delivery policy is independent of the existing position-classification version.
+          if state.get('delivery_policy_version')!=DELIVERY_POLICY:
+              state['delivery_policy_version']=DELIVERY_POLICY
+              state['delivery_policy_activated_at_ms']=NOW
+
           def save():
               tmp=path.with_suffix('.tmp')
               tmp.write_text(json.dumps(state,ensure_ascii=False,indent=2)+'\n')
@@ -236,7 +242,8 @@ jobs:
                       event=dict(id=key,observed_at_ms=t,
                           target_time_ms=target,price=num(c['reference_price']),
                           direction=d,level=level,formal=bool(row.get('formal_prediction_written')),
-                          delivery='PENDING',result=None,result_delivery='PENDING')
+                          delivery='PENDING',result=None,result_delivery='PENDING',
+                          delivery_policy_version=DELIVERY_POLICY)
                       if level=='EARLY':
                           event['position_filter_version']=POSITION_VERSION
                           event['position_filter']=pos
@@ -275,7 +282,13 @@ jobs:
               print('CG2 test message accepted')
           for e in state['events']:
               if e['delivery']=='PENDING':
-                  if NOW-e['observed_at_ms']>600000 or NOW>=e['target_time_ms']:
+                  if e['level']=='EARLY' and e.get('early_type')=='CONTINUATION':
+                      # Preserve candidate creation, episode deduplication and outcome verification.
+                      # A previously SENT event is never changed by this rule.
+                      e['delivery']='MUTED'
+                      e['result_delivery']='MUTED'
+                      e['muted_by_policy']=DELIVERY_POLICY
+                  elif NOW-e['observed_at_ms']>600000 or NOW>=e['target_time_ms']:
                       e['delivery']='EXPIRED'
                   else:
                       title=('🟢' if e['direction']==1 else '🔴')+'【CG2 '+display_level(e)+'｜'+('上涨' if e['direction']==1 else '下跌')+('预警' if e['level']=='EARLY' else '确认')+'】'
@@ -343,6 +356,7 @@ jobs:
           print('Research events:',len(state['events']))
           print('Sent:',sum(e['delivery']=='SENT' for e in state['events']))
           print('Verified:',sum(e['result'] is not None for e in state['events']))
+          print('Muted continuation events:',sum(e['delivery']=='MUTED' for e in state['events']))
           for version in (LEGACY_POSITION_VERSION,POSITION_VERSION):
               new_events=[e for e in state['events'] if e.get('position_filter_version')==version]
               for decision in ('PASS','SAME_DIRECTION','FLAT_BACKGROUND','MISSING_BACKGROUND'):
