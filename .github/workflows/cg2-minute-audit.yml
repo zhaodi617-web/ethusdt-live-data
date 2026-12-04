@@ -1,0 +1,192 @@
+name: CG2 Historical Minute Audit
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cg2-historical-minute-audit
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: vars.CG_STORAGE_AUTHORIZED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout private research storage
+        uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: private-storage
+      - name: Run independent historical audit
+        run: |
+          python3 - <<'PY'
+          import json, math, os, time, urllib.parse, urllib.request
+          from collections import Counter
+          from pathlib import Path
+          from datetime import datetime, timezone
+          
+          M = 60_000
+          HORIZONS = (5, 10, 15, 30, 45, 60)
+          # Freeze the historical cohort already reviewed, not prospective samples.
+          EVENT_CUTOFF = 1796344824509
+          FORMAL_CUTOFF = 1796306473317
+          EXPECTED = {'LEGACY_EARLY':87,'REVERSAL':14,'CONTINUATION':19,'CONFIRMED':48,'FORMAL_1_2':7}
+          THRESHOLD = .003
+          FLAT = .0005
+          
+          def read_rows(path):
+              return [json.loads(s) for s in path.read_text().splitlines() if s.strip()]
+          
+          def ceil_minute(t):
+              return ((t+M-1)//M)*M
+          
+          def fetch_bars(end):
+              params = urllib.parse.urlencode({'instId':'ETH-USDT-SWAP','bar':'1m','after':str(end),'limit':'100'})
+              url = 'https://www.okx.com/api/v5/market/history-candles?' + params
+              for attempt in range(3):
+                  try:
+                      req = urllib.request.Request(url, headers={'User-Agent':'ObserverLadder/1.0','Accept':'application/json'})
+                      with urllib.request.urlopen(req, timeout=15) as res:
+                          obj = json.load(res)
+                      if obj.get('code') != '0' or not isinstance(obj.get('data'), list):
+                          raise ValueError('OKX rejected candle request')
+                      bars = {}
+                      for row in obj['data']:
+                          if len(row) < 9 or str(row[8]) != '1':
+                              continue
+                          ts = int(row[0])
+                          o,h,l,c = map(float,row[1:5])
+                          if ts % M or ts >= end or not all(math.isfinite(x) and x>0 for x in (o,h,l,c)) or not l <= min(o,c) <= max(o,c) <= h:
+                              raise ValueError('Invalid confirmed candle')
+                          if ts in bars and bars[ts] != (h,l,c):
+                              raise ValueError('Conflicting duplicate candle')
+                          bars[ts] = (h,l,c)
+                      time.sleep(.3)
+                      return bars
+                  except Exception:
+                      if attempt == 2:
+                          raise
+                      time.sleep(2**attempt)
+          
+          def evaluate(p,bars):
+              t = int(p['prediction_time_ms']); ref = float(p['reference_price']); d = p['direction']
+              if d not in (-1,1): raise ValueError('Invalid direction')
+              if not math.isfinite(ref) or ref <= 0:
+                  raise ValueError('Invalid reference price')
+              ends = {h:ceil_minute(t+h*M) for h in HORIZONS}
+              full = list(range(ceil_minute(t),t+60*M-M+1,M))
+              if not full or any(x not in bars for x in full) or any(e-M not in bars for e in ends.values()):
+                  return {'prediction_time_ms':t,'status':'MISSING_CANDLES'}
+              outcomes = {}
+              for h,e in ends.items():
+                  price = bars[e-M][2]
+                  change = price/ref-1
+                  outcomes[str(h)] = {'result':'FLAT' if abs(change)<=FLAT else 'HIT' if change*d>0 else 'MISS', 'return_pct':100*change,'verification_time_ms':e,'lag_seconds':(e-t-h*M)/1000}
+              first = 'NONE'; interval = None
+              for ts in full:
+                  high,low,_ = bars[ts]
+                  target,reverse = (low<=ref*(1-THRESHOLD),high>=ref*(1+THRESHOLD)) if d==-1 else (high>=ref*(1+THRESHOLD),low<=ref*(1-THRESHOLD))
+                  if target or reverse:
+                      first = 'BOTH_UNKNOWN' if target and reverse else 'TARGET_FIRST' if target else 'REVERSE_FIRST'
+                      interval = [(ts-t)/1000,(ts+M-t)/1000]
+                      break
+              return {'prediction_time_ms':t,'status':'OK','horizons':outcomes,'first_touch_in_complete_1m_bars':first,'first_touch_interval_seconds':interval,'mfe_pct':max(0,max(d*((bars[x][0] if d==1 else bars[x][1])/ref-1)*100 for x in full)),'mae_pct':max(0,max(-d*((bars[x][1] if d==1 else bars[x][0])/ref-1)*100 for x in full)),'complete_bars':len(full)}
+          
+          def self_test():
+              t=M+1000
+              end=ceil_minute(t+60*M)
+              for d in (-1,1):
+                  p={'prediction_time_ms':t,'reference_price':100,'direction':d}
+                  b={s:(100.1,99.9,100) for s in range(M,end,M)}
+                  b[2*M]=(100.1,99.6,99.7) if d==-1 else (100.4,99.9,100.3)
+                  b[end-M]=(100.1,99.6,99.7) if d==-1 else (100.4,99.9,100.3)
+                  r=evaluate(p,b)
+                  assert r['status']=='OK' and r['first_touch_in_complete_1m_bars']=='TARGET_FIRST'
+                  assert r['horizons']['60']['result']=='HIT' and r['horizons']['60']['lag_seconds']==59
+                  assert r['complete_bars']==59 and r['mfe_pct']>.3
+                  b[2*M]=(100.4,99.6,100)
+                  assert evaluate(p,b)['first_touch_in_complete_1m_bars']=='BOTH_UNKNOWN'
+                  del b[3*M]
+                  assert evaluate(p,b)['status']=='MISSING_CANDLES'
+          
+          def cohort(root):
+              state=json.loads((root/'research/cg2_alert/state.json').read_text())
+              result=[]
+              valid={'HIT','MISS','FLAT'}
+              for e in state['events']:
+                  t=int(e['target_time_ms'])-60*M
+                  if t>EVENT_CUTOFF or e.get('result') not in valid: continue
+                  if e['level']=='CONFIRMED': group='CONFIRMED'
+                  elif e['level']=='EARLY': group=e.get('early_type') or 'LEGACY_EARLY'
+                  else: raise ValueError('Unexpected event type')
+                  if group not in EXPECTED or group=='FORMAL_1_2': raise ValueError('Unknown group')
+                  result.append({'id':'event:'+e['id'],'prediction_time_ms':t,'observed_at_ms':int(e['observed_at_ms']), 'reference_price':e['price'],'direction':e['direction'],'group':group,'original_15m_based_result':e['result']})
+              src=root/'models/cg_v2'
+              preds=read_rows(src/'cg_direction_v2_predictions.jsonl')
+              ver=read_rows(src/'cg_direction_v2_verifications.jsonl')
+              lookup={int(v['prediction_time_ms']):v for v in ver}
+              if len(lookup)!=len(ver): raise ValueError('Duplicate verifications')
+              for p in preds:
+                  t=int(p['prediction_time_ms'])
+                  d={'CG_V2_UP':1,'CG_V2_DOWN':-1}.get(p.get('signal'))
+                  if t>FORMAL_CUTOFF or p.get('rule_version')!='1.2' or not d or lookup.get(t,{}).get('result') not in valid: continue
+                  if p.get('simulation_only') is not True or int(p['target_time_ms'])-t!=60*M: raise ValueError('Invalid formal prediction')
+                  result.append({'id':'formal:'+str(t),'prediction_time_ms':t,'observed_at_ms':t,'reference_price':p['reference_price'],'direction':d,'group':'FORMAL_1_2','original_15m_based_result':lookup[t]['result']})
+              if dict(Counter(p['group'] for p in result))!=EXPECTED or len({p['id'] for p in result})!=len(result): raise ValueError('Frozen cohort differs from expected')
+              return sorted(result,key=lambda p:p['prediction_time_ms'])
+          
+          def summarize(rows):
+              ok=[r for r in rows if r['status']=='OK']
+              def counts(h):
+                  c=Counter(r['horizons'][str(h)]['result'] for r in ok)
+                  n=c['HIT']+c['MISS']
+                  return {'hits':c['HIT'],'misses':c['MISS'],'flats':c['FLAT'],'direction_hit_rate_pct':round(100*c['HIT']/n,4) if n else None}
+              return {'n':len(rows),'coverage':dict(Counter(r['status'] for r in rows)),'original_same_covered':dict(Counter(r['original_15m_based_result'] for r in ok)),'horizons':{str(h):counts(h) for h in HORIZONS},'path':dict(Counter(r['first_touch_in_complete_1m_bars'] for r in ok))}
+          
+          def main():
+              self_test()
+              root=Path('private-storage')
+              rows=[]
+              for p in cohort(root):
+                  t=p['prediction_time_ms']
+                  try: row=evaluate(p,fetch_bars(ceil_minute(t+60*M)))
+                  except Exception: row={'prediction_time_ms':t,'status':'FETCH_OR_VALIDATION_FAILED'}
+                  row.update({k:v for k,v in p.items() if k!='reference_price'})
+                  rows.append(row)
+              groups={}
+              for k in EXPECTED:
+                  g=[r for r in rows if r['group']==k]
+                  groups[k]=summarize(g)
+                  for d,name in [(1,'UP'),(-1,'DOWN')]:
+                      sub=[r for r in g if r['direction']==d]
+                      groups[k+'_'+name]=summarize(sub)
+              summary={'research_only':True,'event_cutoff_ms':EVENT_CUTOFF,'formal_cutoff_ms':FORMAL_CUTOFF,'expected':EXPECTED,'groups':groups,'warning':'Exploratory historical audit. Formal and research-layer signals may overlap; never pool their rates. Start uses original target minus 60m, not Telegram receipt time. Next confirmed minute close, partial boundary bars excluded from path, same-bar ordering unknown. No fills or net PnL.'}
+              dst=root/'research/cg2_minute_audit'/os.environ['GITHUB_RUN_ID']
+              dst.mkdir(parents=True,exist_ok=False)
+              (dst/'summary.json').write_text(json.dumps(summary,indent=2)+'\n')
+              (dst/'results.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
+              if not any(r['status']=='OK' for r in rows): raise RuntimeError('No usable candles')
+              print('Independent audit saved in private workspace')
+          
+          if __name__=='__main__': main()
+          PY
+      - name: Save isolated private research results
+        working-directory: private-storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "Observer Ladder"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- "research/cg2_minute_audit/$GITHUB_RUN_ID/"
+          git commit -m "Add independent CG2 minute audit $GITHUB_RUN_ID" >/dev/null
+          for attempt in 1 2 3 4 5; do
+            if git pull --rebase origin main >/dev/null 2>&1 && git push origin HEAD:main >/dev/null 2>&1; then
+              echo "Private audit persistence successful"
+              exit 0
+            fi
+            git rebase --abort >/dev/null 2>&1 || true
+            sleep 3
+          done
+          exit 1
