@@ -80,7 +80,8 @@ jobs:
             fi
           fi
 
-      - name: Notify Telegram on a NEW V1-S direction signal
+      - name: Notify Telegram on a NEW V1-S direction signal (muted by approved policy)
+        if: ${{ false }}
         continue-on-error: true
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}

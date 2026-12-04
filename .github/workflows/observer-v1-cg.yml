@@ -448,26 +448,11 @@ jobs:
           echo "V1-CG persistence failed"
           exit 1
 
-      - name: Send V1-CG research notifications
-        env:
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      - name: V1-CG notifications muted; preserve delivery history
         run: |
-          cd "$RUNNER_TEMP/v1_cg"
-
-          result=0
-
-          python3 "$GITHUB_WORKSPACE/v1_cg_telegram.py" \
-            > "$RUNNER_TEMP/v1_cg_telegram.log" 2>&1 \
-            || result=$?
-
-          echo "$result" > "$RUNNER_TEMP/v1_cg_notify_status"
-
-          if [ "$result" -eq 0 ]; then
-            echo "V1-CG notifier completed"
-          else
-            echo "V1-CG notifier reported an error"
-          fi
+          set -euo pipefail
+          echo "0" > "$RUNNER_TEMP/v1_cg_notify_status"
+          echo "V1-CG Telegram muted; research and verification unchanged"
 
       - name: Validate notification history
         run: |

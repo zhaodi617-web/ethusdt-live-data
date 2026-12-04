@@ -54,7 +54,7 @@ jobs:
           VERSION = 'cg2_alert_1.0'
           POSITION_VERSION = 'early_position_1.1'
           LEGACY_POSITION_VERSION = 'early_position_1.0'
-          DELIVERY_POLICY = 'cg2_reversal_confirmed_only_1.0'
+          DELIVERY_POLICY = 'cg2_early_reversal_only_1.0'
           M15, M30, HOUR = 900000, 1800000, 3600000
           NOW = int(time.time()*1000)
           root = Path('private-storage')
@@ -276,13 +276,19 @@ jobs:
               state['last_observed']=t
           save()
 
+          def delivery_allowed(e):
+              return e.get('level')=='EARLY' and e.get('early_type')=='REVERSAL'
+
+          assert delivery_allowed({'level':'EARLY','early_type':'REVERSAL'})
+          assert not delivery_allowed({'level':'CONFIRMED'})
+          assert not delivery_allowed({'level':'EARLY','early_type':'CONTINUATION'})
           errors=0
           if os.environ.get('TEST_MESSAGE','').lower()=='true':
               send_message('【Observer Ladder｜CG2 系统测试】\n通知连接正常。此消息不是预测。')
               print('CG2 test message accepted')
           for e in state['events']:
               if e['delivery']=='PENDING':
-                  if e['level']=='EARLY' and e.get('early_type')=='CONTINUATION':
+                  if not delivery_allowed(e):
                       # Preserve candidate creation, episode deduplication and outcome verification.
                       # A previously SENT event is never changed by this rule.
                       e['delivery']='MUTED'
@@ -327,6 +333,10 @@ jobs:
                                result_price=bars[end],result_time_ms=end,
                                verified_at_ms=NOW,change_pct=change*100)
                       save()
+              if e['result'] and e['result_delivery']=='PENDING' and not delivery_allowed(e):
+                  # Do not rewrite historical SENT acknowledgements; mute only unsent results.
+                  e['result_delivery']='MUTED'
+                  save()
               if e['result'] and e['delivery']=='SENT' and e['result_delivery']=='PENDING':
                   if NOW-e['verified_at_ms']>1800000:
                       e['result_delivery']='EXPIRED'
@@ -356,7 +366,7 @@ jobs:
           print('Research events:',len(state['events']))
           print('Sent:',sum(e['delivery']=='SENT' for e in state['events']))
           print('Verified:',sum(e['result'] is not None for e in state['events']))
-          print('Muted continuation events:',sum(e['delivery']=='MUTED' for e in state['events']))
+          print('Muted research events:',sum(e['delivery']=='MUTED' for e in state['events']))
           for version in (LEGACY_POSITION_VERSION,POSITION_VERSION):
               new_events=[e for e in state['events'] if e.get('position_filter_version')==version]
               for decision in ('PASS','SAME_DIRECTION','FLAT_BACKGROUND','MISSING_BACKGROUND'):

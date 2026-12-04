@@ -103,7 +103,7 @@ def trigger_message(candidate, event):
             "价格已在两次采样之间越过门槛，仅表示观察到触发；不是已成交，也不代表实际入场价格或盈利。")
 
 
-def run(base='.', now_ms=None, sender=send_telegram):
+def run(base='.', now_ms=None, sender=send_telegram, notify=True):
     base = Path(base)
     now_ms = int(time.time()*1000) if now_ms is None else int(now_ms)
     quote = fresh_quote(read_json(base/'okx_latest.json'), now_ms)
@@ -121,20 +121,26 @@ def run(base='.', now_ms=None, sender=send_telegram):
     if eligible_candidate(obs, now_ms):
         recent[obs['observation_id']] = obs
     notified = []
+    new_candidates = []
     for key, item in sorted(recent.items()):
         if key in state['candidates']:
             continue
-        # Notify only after Telegram confirms successful delivery.
-        sender(candidate_message(item))
+        # A muted research candidate is recorded without claiming Telegram delivery.
+        if notify:
+            sender(candidate_message(item))
         state['candidates'][key] = {
             'id':key, 'created_ms': to_ms(item['observed_at_utc']),
             'threshold':float(item['paper_trigger_threshold']),
             'structure_low':float(item['structure_low_before_signal']),
-            'status':'WATCH', 'sent_ms':now_ms,
+            'status':'WATCH', 'delivery':'SENT' if notify else 'MUTED',
+            'recorded_ms':now_ms,
+            **({'sent_ms':now_ms} if notify else {}),
             'signal_quote':float(item['ticker_snapshot']),
         }
         save_json(base/STATE_FILE, state)
-        notified.append(key)
+        new_candidates.append(key)
+        if notify:
+            notified.append(key)
     updates = []
     for key, c in sorted(state['candidates'].items()):
         if c['status'] in ('EXPIRED_NO_OBSERVED_CROSS', 'TRIGGER_OBSERVED', 'EXPIRED_NOT_EVALUABLE'):
@@ -153,7 +159,9 @@ def run(base='.', now_ms=None, sender=send_telegram):
             if p < c['threshold']:
                 below_seen = True
         if trigger:
-            sender(trigger_message(c,trigger))
+            if notify:
+                sender(trigger_message(c,trigger))
+            c['result_delivery']='SENT' if notify else 'MUTED'
             c.update({'status':'TRIGGER_OBSERVED','trigger_quote_time':trigger['market_time'],
                       'trigger_quote_price':trigger['price'], 'real_fill_confirmed':False,
                       'net_pnl':None})
@@ -166,10 +174,12 @@ def run(base='.', now_ms=None, sender=send_telegram):
             # End-of-window quote gaps cannot prove that the threshold was never crossed.
             sufficient = len(seq) >= 2 and (seq[-1]['market_time'] - seq[0]['market_time'] >= 30*60_000)
             c['status'] = 'EXPIRED_NO_OBSERVED_CROSS' if sufficient else 'EXPIRED_NOT_EVALUABLE'
-            sender("【V3｜候选观察结束】\n" + f"候选：{key}\n" +
-                   ("观察窗口内采样报价未记录到有效突破，不能排除采样间隙曾触及。"
-                    if sufficient else "报价覆盖不足，无法判断是否发生突破。") +
-                   "\n研究记录已结束；不是止盈止损结果，也不代表实盘盈亏。")
+            if notify:
+                sender("【V3｜候选观察结束】\n" + f"候选：{key}\n" +
+                       ("观察窗口内采样报价未记录到有效突破，不能排除采样间隙曾触及。"
+                        if sufficient else "报价覆盖不足，无法判断是否发生突破。") +
+                       "\n研究记录已结束；不是止盈止损结果，也不代表实盘盈亏。")
+            c['result_delivery']='SENT' if notify else 'MUTED'
             result={'id':key,'status':c['status'],'observations':len(seq),'net_pnl':None,
                     'warning':'Sampled quotes do not prove no intervening touches'}
             append(base/RESULT_FILE,result)
@@ -178,6 +188,7 @@ def run(base='.', now_ms=None, sender=send_telegram):
     latest = {'evaluated_at_utc':datetime.fromtimestamp(now_ms/1000,timezone.utc).isoformat(),
               'market_quote_time':quote['market_time'],'market_quote':quote['price'],
               'total_candidates':len(state['candidates']),'new_alerts':notified,
+              'new_candidates':new_candidates,'telegram_enabled':notify,
               'updates':updates,'pending':sum(x['status']=='WATCH' for x in state['candidates'].values()),
               'note':'No live trading and no verified fills or net P&L; sampled market observations only'}
     save_json(base/CURRENT_FILE,latest)
@@ -185,4 +196,8 @@ def run(base='.', now_ms=None, sender=send_telegram):
 
 
 if __name__ == '__main__':
-    print(json.dumps(run(),ensure_ascii=False,indent=2))
+    import argparse
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--no-notify', action='store_true')
+    args=parser.parse_args()
+    print(json.dumps(run(notify=not args.no_notify),ensure_ascii=False,indent=2))

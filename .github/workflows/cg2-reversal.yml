@@ -115,7 +115,10 @@ jobs:
           errors=0
           for e in state['events']:
               if e['delivery']=='PENDING':
-                  if now-e['time']>600000:
+                  if True:  # Approved notification-only mute; do not mark as sent.
+                      e['delivery']='MUTED'
+                      e['muted_by_policy']='cg2_independent_reversal_muted_1.0'
+                  elif now-e['time']>600000:
                       e['delivery']='EXPIRED'
                   else:
                       label='潜在上涨反转' if e['direction']==1 else '潜在下跌反转'
@@ -138,6 +141,9 @@ jobs:
                           e['results'][k]=dict(outcome='FLAT' if abs(change)<=.0005 else ('HIT' if change*e['direction']>0 else 'MISS'),price=bars[end],endpoint_ms=end,target_ms=target,change_pct=change*100,verified_at_ms=now)
                           save()
                   r=e['results'].get(k)
+                  if r and k not in e['result_delivery']:
+                      e['result_delivery'][k]='MUTED'
+                      save()
                   if r and e['delivery']=='SENT' and k not in e['result_delivery']:
                       if now-r['verified_at_ms']>1800000:
                           e['result_delivery'][k]='EXPIRED'

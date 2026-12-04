@@ -30,7 +30,8 @@ jobs:
       - name: Verify strict disagreement alert rules
         run: python3 -m unittest -q test_v1_r_telegram.py
 
-      - name: Send Chinese message only for important new disagreement
+      - name: Send Chinese message only for important new disagreement (muted by approved policy)
+        if: ${{ false }}
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
