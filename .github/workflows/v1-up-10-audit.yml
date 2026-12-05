@@ -1,0 +1,52 @@
+name: Observer V1 UP 10 Prospective Shadow
+on:
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["Observer V1 Signal Lifecycle"]
+    types: [completed]
+  schedule:
+    - cron: '53 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: v1-up-10-prospective-shadow
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: vars.CG_STORAGE_AUTHORIZED == 'true' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Checkout public observations
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Checkout private research
+        uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: private-storage
+      - name: Test and run isolated audit
+        run: node private-storage/research/v1_up_10/audit.js . private-storage
+      - name: Persist only isolated private research
+        working-directory: private-storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "Observer Ladder"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- research/v1_up_10/state.json research/v1_up_10/summary.json
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Record V1 UP 10 prospective shadow audit" >/dev/null
+          for attempt in 1 2 3 4 5; do
+            if git pull --rebase origin main >/dev/null 2>&1 && git push origin HEAD:main >/dev/null 2>&1; then
+              echo "Private V1 UP 10 audit saved"
+              exit 0
+            fi
+            git rebase --abort >/dev/null 2>&1 || true
+            sleep 3
+          done
+          exit 1
