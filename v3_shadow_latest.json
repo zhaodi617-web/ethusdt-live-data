@@ -1,21 +1,21 @@
 {
   "model": "observer_v3_shadow_research_v0",
-  "observed_at_utc": "2026-12-05T12:26:07.616000+00:00",
-  "observation_id": "1796472000000",
-  "reference_closed_15m_end_utc": "2026-12-05T12:15:00+00:00",
+  "observed_at_utc": "2026-12-05T12:31:07.728000+00:00",
+  "observation_id": "1796472900000",
+  "reference_closed_15m_end_utc": "2026-12-05T12:30:00+00:00",
   "exchange": "OKX",
   "symbol": "ETH-USDT-SWAP",
-  "market_timestamp_ms": 1796473552893,
-  "ticker_snapshot": 1332.49,
-  "short_momentum_15m": -0.0187355,
+  "market_timestamp_ms": 1796473850065,
+  "ticker_snapshot": 1329.77,
+  "short_momentum_15m": -0.0165125,
   "nonoverlap_h1_background_3h": -0.0216522,
-  "volume_ratio": 1.0832,
+  "volume_ratio": 1.7975,
   "structure_high_before_signal": 1423.45,
-  "structure_low_before_signal": 1360.0,
+  "structure_low_before_signal": 1350.0,
   "status": "NO_QUALIFIED_LONG_WATCH",
   "conditions": {
     "momentum": false,
-    "volume": false,
+    "volume": true,
     "structure": false,
     "confirmed_breakout": false
   },
@@ -34,7 +34,7 @@
   "simulation_only": true,
   "live_order_allowed": false,
   "archive_new_candles": {
-    "15m": 0,
+    "15m": 1,
     "1h": 0
   }
 }
