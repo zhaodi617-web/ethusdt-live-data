@@ -1,0 +1,47 @@
+name: Talent Semifinal Audit
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: talent-semifinal-v1
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: vars.CG_STORAGE_AUTHORIZED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: private-storage
+
+      - name: Evaluate candidates
+        run: python3 research/talent_semifinal/talent.py
+
+      - name: Save private ledger
+        if: success()
+        working-directory: private-storage
+        run: |
+          set -eu
+          test -f research/talent_semifinal_v1/state.json || exit 0
+          git config user.name 'observer-ladder-audit'
+          git config user.email 'observer-ladder-audit@users.noreply.github.com'
+          git add -- research/talent_semifinal_v1/state.json
+          git diff --cached --quiet && exit 0
+          git commit -m 'Update independent talent semifinal ledger'
+          git pull --rebase origin main
+          git push origin HEAD:main
