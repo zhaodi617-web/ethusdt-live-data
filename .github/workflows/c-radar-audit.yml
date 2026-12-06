@@ -1,0 +1,267 @@
+name: C Radar Audit
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '52 * * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: c-radar-audit-v1
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: vars.CG_STORAGE_AUTHORIZED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: private-storage
+
+      - name: Evaluate C Radar
+        run: |
+          python3 - <<'PYCODE'
+          import json, time, math, urllib.request, urllib.parse, hashlib
+          from pathlib import Path
+
+          M = 60000
+
+          def update(state, source, now, fetch):
+              if source['version'] != 'v1_adaptive_audit_1.0_frozen':
+                  raise ValueError('source version')
+
+              if not state:
+                  state = {
+                      'version': 'c_radar_1.0',
+                      'activation': now,
+                      'cursor': now,
+                      'end': now,
+                      'records': []
+                  }
+
+              if state['version'] != 'c_radar_1.0':
+                  raise ValueError('ledger version')
+
+              rows = sorted(source['rows'], key=lambda r: r['time'])
+
+              if len({r['time'] for r in rows}) != len(rows):
+                  raise ValueError('duplicate time')
+
+              for r in rows:
+                  t = r['time']
+
+                  if t <= state['cursor'] or t > now:
+                      continue
+
+                  state['cursor'] = t
+                  d = r.get('directions', {})
+
+                  if t < state['end']:
+                      continue
+
+                  if d.get('A_original') != 0:
+                      continue
+
+                  if d.get('C_fast') not in (-1, 0, 1):
+                      continue
+
+                  state['end'] = t + 15 * M
+                  p = r.get('price')
+                  q = r.get('quote_time')
+
+                  valid = (
+                      isinstance(p, (int, float))
+                      and math.isfinite(p)
+                      and p > 0
+                      and isinstance(q, int)
+                      and 0 <= t - q <= 90000
+                  )
+
+                  state['records'].append({
+                      'time': t,
+                      'target': state['end'],
+                      'price': p,
+                      'group': 'ALERT' if d['C_fast'] else 'SILENT',
+                      'first_seen': now,
+                      'result': 'PENDING' if valid else 'INVALID_INPUT'
+                  })
+
+              for r in state['records']:
+                  if r['result'] not in ('PENDING', 'MISSING'):
+                      continue
+
+                  if now < r['target'] + M:
+                      continue
+
+                  keys = list(range(
+                      (r['time'] + M - 1) // M * M,
+                      r['target'] - M + 1,
+                      M
+                  ))
+
+                  try:
+                      bars = fetch(r['target'])
+                  except Exception as e:
+                      r['result'] = 'MISSING'
+                      r['last_error'] = type(e).__name__
+                      continue
+
+                  valid = [k for k in keys if k in bars]
+
+                  hits = [
+                      k for k in valid
+                      if bars[k][0] >= r['price'] * 1.005
+                      or bars[k][1] <= r['price'] * 0.995
+                  ]
+
+                  r.update(
+                      result=(
+                          'HIT' if hits
+                          else 'NO_CROSS_INTERIOR'
+                          if len(valid) == len(keys)
+                          else 'MISSING'
+                      ),
+                      missing_bars=len(keys) - len(valid),
+                      first_hit_bar=min(hits) if hits else None,
+                      verified_at=now
+                  )
+
+              return state
+
+          def main():
+              source_path = Path(
+                  'research/v1_adaptive_audit/state.json'
+              )
+
+              raw = source_path.read_bytes()
+              source = json.loads(raw)
+
+              path = Path(
+                  'private-storage/research/c_radar_v1/state.json'
+              )
+
+              path.parent.mkdir(parents=True, exist_ok=True)
+
+              state = (
+                  json.loads(path.read_text())
+                  if path.exists()
+                  else {}
+              )
+
+              budget = 30
+
+              def fetch(end):
+                  nonlocal budget
+
+                  if budget <= 0:
+                      raise RuntimeError('request budget')
+
+                  budget -= 1
+
+                  url = (
+                      'https://www.okx.com/api/v5/market/history-candles?'
+                      + urllib.parse.urlencode({
+                          'instId': 'ETH-USDT-SWAP',
+                          'bar': '1m',
+                          'after': str(end),
+                          'limit': '100'
+                      })
+                  )
+
+                  request = urllib.request.Request(
+                      url,
+                      headers={'User-Agent': 'ObserverLadder/1.0'}
+                  )
+
+                  with urllib.request.urlopen(
+                      request, timeout=15
+                  ) as response:
+                      obj = json.load(response)
+
+                  if obj.get('code') != '0':
+                      raise ValueError('OKX response')
+
+                  out = {}
+
+                  for x in obj['data']:
+                      if len(x) < 9 or str(x[8]) != '1':
+                          continue
+
+                      t = int(x[0])
+                      h = float(x[2])
+                      l = float(x[3])
+
+                      if (
+                          t % M == 0
+                          and math.isfinite(h)
+                          and math.isfinite(l)
+                          and h >= l > 0
+                      ):
+                          out[t] = (h, l)
+
+                  return out
+
+              state = update(
+                  state,
+                  source,
+                  int(time.time() * 1000),
+                  fetch
+              )
+
+              state['source_sha256'] = hashlib.sha256(
+                  raw
+              ).hexdigest()
+
+              tmp = path.with_suffix('.tmp')
+
+              tmp.write_text(json.dumps(
+                  state,
+                  indent=2,
+                  allow_nan=False
+              ))
+
+              tmp.replace(path)
+
+              from collections import Counter
+
+              for g in ('ALERT', 'SILENT'):
+                  print(g, dict(Counter(
+                      r['result']
+                      for r in state['records']
+                      if r['group'] == g
+                  )))
+
+          if __name__ == '__main__':
+              main()
+          PYCODE
+
+      - name: Save independent ledger
+        working-directory: private-storage
+        run: |
+          set -euo pipefail
+
+          git config user.name "Observer Ladder"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add -- research/c_radar_v1/state.json
+
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+
+          git commit -m "Update C Radar research ledger"
+          git pull --rebase origin main
+          git push origin HEAD:main
