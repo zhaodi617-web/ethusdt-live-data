@@ -54,7 +54,7 @@ jobs:
           VERSION = 'cg2_alert_1.0'
           POSITION_VERSION = 'early_position_1.1'
           LEGACY_POSITION_VERSION = 'early_position_1.0'
-          DELIVERY_POLICY = 'cg2_early_reversal_only_1.0'
+          DELIVERY_POLICY = 'cg2_early_down_continuation_only_1.0'
           M15, M30, HOUR = 900000, 1800000, 3600000
           NOW = int(time.time()*1000)
           root = Path('private-storage')
@@ -96,10 +96,7 @@ jobs:
                   return 'EARLY',d
               return 'NEUTRAL',0
 
-          # Notification-only classification: preserve the original background calculation.
-          # background = close at E-1h / close at E-4h - 1,
-          # where E is the latest completed 15m boundary at prediction time.
-          # Require 17 contiguous confirmed closes, never use a later close.
+          # Preserve the original background calculation.
           def position_filter(calc, d, bars):
               end=calc//M15*M15
               times=[end-i*M15 for i in range(17)]
@@ -122,7 +119,6 @@ jobs:
               if prior is None:
                   return base
               if prior.get('delivery')=='FILTERED' and allowed:
-                  # A newly qualified observation may be sent once; never rewrite old events.
                   retry=base+':requalified_1.1'
                   return retry if not any(e['id']==retry for e in events) else None
               return None
@@ -168,7 +164,6 @@ jobs:
           assert len({e['id'] for e in state['events']})==len(state['events'])
           path.parent.mkdir(parents=True,exist_ok=True)
           if state.get('notification_policy_version')!=POSITION_VERSION:
-              # Clear only a legacy filtered episode, not a successfully admitted direction.
               last=state['events'][-1] if state['events'] else {}
               if (last.get('delivery')=='FILTERED' and
                   last.get('position_filter_version')==LEGACY_POSITION_VERSION and
@@ -179,7 +174,7 @@ jobs:
               state['notification_policy_version']=POSITION_VERSION
               state['notification_policy_activated_at_ms']=NOW
 
-          # Delivery policy is independent of the existing position-classification version.
+          # Notification policy only. Preserve all model state.
           if state.get('delivery_policy_version')!=DELIVERY_POLICY:
               state['delivery_policy_version']=DELIVERY_POLICY
               state['delivery_policy_activated_at_ms']=NOW
@@ -210,7 +205,6 @@ jobs:
                  row.get('model_inputs_usable') is True and
                  row.get('simulation_only') is True)
 
-          # Load confirmed price data before making a new delivery decision.
           data=json.loads(Path('okx_candles.json').read_text())
           assert data['exchange']=='OKX' and data['symbol']=='ETH-USDT-SWAP'
           bars={}
@@ -248,7 +242,6 @@ jobs:
                           event['position_filter_version']=POSITION_VERSION
                           event['position_filter']=pos
                           event['early_type']=kind
-                          # Store only in private state; prospective evidence, not fitted thresholds.
                           f=c.get('features',{})
                           event['evidence_at_prediction']={
                               'prediction_time_ms':calc,'cvd_period_start_ms':period,
@@ -269,7 +262,6 @@ jobs:
                               event['result_delivery']='FILTERED'
                           print('CG2 EARLY position:',pos['decision'],kind,key)
                       state['events'].append(event)
-                  # A rejected observation must not consume the direction-change state.
                   if changed and allowed:
                       state['last_direction']=d
                       state['last_level']=level
@@ -277,43 +269,45 @@ jobs:
           save()
 
           def delivery_allowed(e):
-              return e.get('level')=='EARLY' and e.get('early_type')=='REVERSAL'
+              return (e.get('level')=='EARLY' and
+                      e.get('early_type')=='CONTINUATION' and
+                      e.get('direction')==-1)
 
-          assert delivery_allowed({'level':'EARLY','early_type':'REVERSAL'})
+          assert delivery_allowed({'level':'EARLY','early_type':'CONTINUATION','direction':-1})
+          assert not delivery_allowed({'level':'EARLY','early_type':'CONTINUATION','direction':1})
+          assert not delivery_allowed({'level':'EARLY','early_type':'REVERSAL','direction':-1})
+          assert not delivery_allowed({'level':'EARLY','early_type':'REVERSAL','direction':1})
           assert not delivery_allowed({'level':'CONFIRMED'})
-          assert not delivery_allowed({'level':'EARLY','early_type':'CONTINUATION'})
+          assert not delivery_allowed({'level':'EARLY','direction':-1})
+
           errors=0
           if os.environ.get('TEST_MESSAGE','').lower()=='true':
               send_message('【Observer Ladder｜CG2 系统测试】\n通知连接正常。此消息不是预测。')
               print('CG2 test message accepted')
+
           for e in state['events']:
               if e['delivery']=='PENDING':
-                  if not delivery_allowed(e):
-                      # Preserve candidate creation, episode deduplication and outcome verification.
-                      # A previously SENT event is never changed by this rule.
+                  if (not delivery_allowed(e) or
+                      e['observed_at_ms']<state['delivery_policy_activated_at_ms']):
                       e['delivery']='MUTED'
                       e['result_delivery']='MUTED'
                       e['muted_by_policy']=DELIVERY_POLICY
                   elif NOW-e['observed_at_ms']>600000 or NOW>=e['target_time_ms']:
                       e['delivery']='EXPIRED'
                   else:
-                      title=('🟢' if e['direction']==1 else '🔴')+'【CG2 '+display_level(e)+'｜'+('上涨' if e['direction']==1 else '下跌')+('预警' if e['level']=='EARLY' else '确认')+'】'
-                      detail=('现货资金流加速，价格同向，合约资金流未反向。原规则尚未确认。'
-                              if e['level']=='EARLY' else
-                              ('原CG2正式预测通过。' if e['formal'] else '动态观察通过原规则，非每小时正式预测。'))
+                      title='🔴【CG2 EARLY｜下跌延续预警】'
+                      detail='现货资金流加速，价格同向，合约资金流未反向。原规则尚未确认。'
                       if e.get('position_filter_version') in (LEGACY_POSITION_VERSION,POSITION_VERSION):
                           detail+='\n背景趋势：'+format(e['position_filter']['background_return_pct'],'+.4f')+'%（此前独立3小时）'
-                          if e.get('early_type')=='CONTINUATION':
-                              detail+='\n背景与预警同向；延续型试验放行，尚未验证其稳定准确率。'
-                          else:
-                              detail+='\n背景与当前预警反向，反转型位置性筛选通过。'
+                          detail+='\n背景与预警同向；延续型优势候选，尚未正式晋级。'
                       msg='\n'.join([title,
                           '编号：CG2-'+str(e['observed_at_ms']),
                           '方向：'+label(e['direction']),
                           f"参考价：{e['price']:.2f} USDT（OKX）",
                           '预测观察：'+stamp(e['observed_at_ms']),
                           '目标时间：'+stamp(e['target_time_ms']),
-                          '核验：60分钟目标后首个确认15分钟收盘，可能延后不足15分钟。',detail,
+                          '核验：60分钟目标后首个确认15分钟收盘，可能延后不足15分钟。',
+                          detail,
                           '实验性研究信号；不是交易指令。'])
                       try:
                           send_message(msg)
@@ -322,6 +316,7 @@ jobs:
                       except Exception:
                           errors+=1
                   save()
+
               target=e['target_time_ms']
               if e['result'] is None and NOW>=target+M15:
                   ends=[end for end in bars if target<=end<target+M15]
@@ -333,10 +328,13 @@ jobs:
                                result_price=bars[end],result_time_ms=end,
                                verified_at_ms=NOW,change_pct=change*100)
                       save()
-              if e['result'] and e['result_delivery']=='PENDING' and not delivery_allowed(e):
-                  # Do not rewrite historical SENT acknowledgements; mute only unsent results.
+
+              # Previously sent predictions retain their result notifications.
+              if (e['result'] and e['result_delivery']=='PENDING' and
+                  e['delivery']!='SENT' and not delivery_allowed(e)):
                   e['result_delivery']='MUTED'
                   save()
+
               if e['result'] and e['delivery']=='SENT' and e['result_delivery']=='PENDING':
                   if NOW-e['verified_at_ms']>1800000:
                       e['result_delivery']='EXPIRED'
@@ -362,6 +360,8 @@ jobs:
                       except Exception:
                           errors+=1
                   save()
+
+          print('Delivery policy:',DELIVERY_POLICY)
           print('CG2 current level:',level,'Fresh:',fresh)
           print('Research events:',len(state['events']))
           print('Sent:',sum(e['delivery']=='SENT' for e in state['events']))
