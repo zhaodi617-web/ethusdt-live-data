@@ -1,0 +1,205 @@
+name: CG2-HV Research Telegram
+on:
+  workflow_run:
+    workflows: ["CG2-HV Forward Audit"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Dry run only or send eligible research notifications'
+        type: choice
+        default: dry_run
+        required: true
+        options: [dry_run, send]
+permissions:
+  contents: read
+concurrency:
+  group: cg2-hv-notify-v1
+  cancel-in-progress: false
+jobs:
+  notify:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      vars.CG_STORAGE_AUTHORIZED == 'true' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout private research storage
+        uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: private-storage
+      - name: Test and process independent notifications
+        shell: bash
+        env:
+          HV_NOTIFY_MODE: ${{ github.event_name == 'workflow_run' && 'send' || inputs.mode }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cg2-hv-notify"
+          cd "$RUNNER_TEMP/cg2-hv-notify"
+          cat > notify.py <<'HV_NOTIFICATION_NOTIFY'
+          import datetime, hashlib, json, math, os, subprocess, time, urllib.parse, urllib.request
+          from pathlib import Path
+          VERSION='cg2_hv_notify_v1'
+          AUDIT_VERSION='cg2_hv_1.0_integration_candidate'
+          M=60000
+          H=60*M
+          
+          def now_ms(): return time.time_ns()//1000000
+          
+          def finite(x): return type(x) in (int,float) and math.isfinite(x)
+          
+          def utc(t): return datetime.datetime.fromtimestamp(t/1000,datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+          
+          def key_for(e,kind): return f"{e['t']}:{kind}"
+          
+          def select(audit,ledger,now):
+              if audit.get('version')!=AUDIT_VERSION: raise ValueError('audit version mismatch')
+              if ledger.get('version')!=VERSION or ledger.get('activation')!=audit['activation']: raise ValueError('notification version/activation mismatch')
+              entries=ledger['entries']; result=[]
+              for e in sorted(audit['events'],key=lambda x:x.get('t',0)):
+                  if e.get('decision')!='ACCEPT': continue
+                  t=e['t']; target=e['target']
+                  if type(t)!=int or type(target)!=int or target!=t+H or t<=audit['activation'] or e.get('d') not in (-1,1) or e.get('endpoint_integrity'): continue
+                  k=key_for(e,'prediction'); v=key_for(e,'verification')
+                  if k not in entries:
+                      if e.get('capture_status')=='LIVE_WINDOW' and e.get('result')=='PENDING' and t<=now<target:
+                          result.append((k,'prediction',e))
+                      elif now>=target or e.get('capture_status')=='EXPIRED': result.append((k,'skip',e))
+                  elif entries[k]['status']=='ACK' and v not in entries and e.get('result') in ('HIT','MISS','FLAT') and now>=target:
+                      result.append((v,'verification',e))
+              return result
+          
+          def source(e,lines):
+              i=e['source_line']-1
+              if not 0<=i<len(lines) or hashlib.sha256(lines[i]).hexdigest()!=e['source_sha']: raise ValueError('source line changed')
+              row=json.loads(lines[i]); c=row['candidate']; a=c['advanced_features']; f=c['features']
+              p=c['reference_price']; hi=f['prior_2h_high']; lo=f['prior_2h_low']; s=a['spot_imbalance']; u=a['futures_imbalance']; oi=f['all_oi_change_1h_pct']
+              if not all(map(finite,(p,hi,lo,s,u,oi))) or not 0<lo<=hi or p<=0: raise ValueError('invalid source')
+              d=1 if s>=.05 and u>=.05 else -1 if s<=-.05 and u<=-.05 else 0
+              amp=100*(hi-lo)/p
+              if c['prediction_time_ms']!=e['t'] or c['reference_price']!=e['price'] or d!=e['d'] or amp<3 or oi<.4 or row.get('model_inputs_usable') is not True or c.get('rule_version')!='1.2': raise ValueError('candidate mismatch')
+              return amp,s,u,oi
+          
+          def message(e,kind,lines,now):
+              d='↑ 偏上涨' if e['d']==1 else '↓ 偏下跌'
+              head='🦅 CG2-HV｜高波动资金共振'
+              foot='独立前瞻研究 · 非实盘交易指令'
+              if kind=='prediction':
+                  amp,s,u,oi=source(e,lines)
+                  return '\n'.join([head,'【研究预测】',f"编号：HV-{e['t']}",f'方向：{d}',f"预测时间：{utc(e['t'])}",f"参考价格：{e['price']:.2f} USDT",f'事前2小时振幅：{amp:.2f}%',f'现货资金失衡：{s:+.4f}',f'合约资金失衡：{u:+.4f}',f'OI过去1小时变化：{oi:+.2f}%',f"目标时间：{utc(e['target'])}",f"截至发送准备剩余：{max(0,(e['target']-now)/M):.1f}分钟",'期限：自原预测时刻起60分钟，不重置',foot])
+              label={'HIT':'✅ 方向命中','MISS':'❌ 方向失败','FLAT':'➖ 中性'}[e['result']]
+              if not all(finite(e.get(k)) for k in ('return_pct','net','endpoint_close','price')): raise ValueError('invalid verification')
+              linesout=[head,'【研究核验】',f"编号：HV-{e['t']}",f'原方向：{d}',label,f"参考价格：{e['price']:.2f} USDT",f"分钟核验价格：{e['endpoint_close']:.2f} USDT",f"方向收益：{e['return_pct']:+.3f}%",f"扣0.10%模拟成本：{e['net']:+.3f}%",f"原目标：{utc(e['target'])}"]
+              if finite(e.get('mae')): linesout.append(f"最大逆向波动：{e['mae']:.3f}%")
+              linesout.append(foot)
+              return '\n'.join(linesout)
+          
+          def git(root,*args,check=True):
+              return subprocess.run(['git',*args],cwd=root,stdout=subprocess.PIPE,stderr=subprocess.PIPE,check=check,text=True)
+          
+          def persist(root,ledger):
+              rel='research/cg2_hv_notifications_v1/state.json'; path=root/rel; path.parent.mkdir(parents=True,exist_ok=True)
+              base=git(root,'rev-parse','HEAD').stdout.strip()
+              tmp=path.with_suffix('.tmp'); tmp.write_text(json.dumps(ledger,sort_keys=True,ensure_ascii=False,allow_nan=False)+'\n'); os.replace(tmp,path)
+              git(root,'add','--',rel)
+              if git(root,'diff','--cached','--quiet',check=False).returncode==0: return
+              if git(root,'diff','--cached','--name-only').stdout.splitlines()!=[rel]: raise ValueError('unexpected staged files')
+              git(root,'commit','-m','Update isolated CG2-HV notification receipt')
+              for _ in range(3):
+                  if git(root,'fetch','origin','main',check=False).returncode==0:
+                      if git(root,'diff','--quiet',base,'origin/main','--',rel,check=False).returncode!=0: raise ValueError('concurrent notification ledger update')
+                      if git(root,'rebase','origin/main',check=False).returncode==0:
+                          if git(root,'push','origin','HEAD:main',check=False).returncode==0: return
+                      else: git(root,'rebase','--abort',check=False)
+                  time.sleep(2)
+              raise ValueError('could not persist notification ledger')
+          
+          def send(text,token,chat):
+              # Never log response/error body or token. An ambiguous result is never retried.
+              body=urllib.parse.urlencode({'chat_id':chat,'text':text}).encode()
+              req=urllib.request.Request('https://api.telegram.org/bot'+token+'/sendMessage',data=body,method='POST')
+              try:
+                  with urllib.request.urlopen(req,timeout=15) as r: obj=json.load(r)
+                  m=obj.get('result',{})
+                  if obj.get('ok') is True and type(m.get('message_id')) is int and type(m.get('date')) is int:
+                      return dict(status='ACK',message_id=m['message_id'],telegram_date_ms=m['date']*1000,ack_observed_at_ms=now_ms())
+              except Exception: pass
+              return dict(status='UNKNOWN_NO_RETRY',finished_at_ms=now_ms())
+          
+          def main():
+              root=Path(os.environ['GITHUB_WORKSPACE'])/'private-storage'
+              auditpath=root/'research/cg2_hv_v1/state.json'
+              if not auditpath.exists(): print('SKIP: HV audit not activated'); return
+              mode=os.environ.get('HV_NOTIFY_MODE','dry_run')
+              if mode not in ('dry_run','send'): raise ValueError('invalid mode')
+              token=os.environ.get('TELEGRAM_BOT_TOKEN'); chat=os.environ.get('TELEGRAM_CHAT_ID')
+              if not token or not chat: raise ValueError('missing Telegram credentials')
+              audit=json.loads(auditpath.read_bytes()); path=root/'research/cg2_hv_notifications_v1/state.json'
+              ledger=json.loads(path.read_bytes()) if path.exists() else dict(version=VERSION,activation=audit['activation'],entries={})
+              lines=(root/'models/cg_v2/cg_direction_v2_observations.jsonl').read_bytes().splitlines(keepends=True)
+              candidates=select(audit,ledger,now_ms())
+              if mode=='dry_run':
+                  for _,kind,e in candidates:
+                      if kind!='skip': message(e,kind,lines,now_ms())
+                  print('PASS: dry run; no message and no notification ledger write'); return
+              git(root,'config','user.name','observer-ladder-audit'); git(root,'config','user.email','observer-ladder-audit@users.noreply.github.com')
+              for key,kind,e in candidates:
+                  if key in ledger['entries']: continue
+                  n=now_ms()
+                  if kind=='skip' or (kind=='prediction' and n>=e['target']):
+                      ledger['entries'][key]=dict(status='SKIPPED_EXPIRED',recorded_at_ms=n); persist(root,ledger); continue
+                  text=message(e,kind,lines,n)
+                  ledger['entries'][key]=dict(status='CLAIMED_NO_RETRY',claim_at_ms=n,run_id=os.environ['GITHUB_RUN_ID'],kind=kind)
+                  persist(root,ledger)  # Must be durable BEFORE network request.
+                  if kind=='prediction' and now_ms()>=e['target']:
+                      ledger['entries'][key].update(status='SKIPPED_EXPIRED',recorded_at_ms=now_ms()); persist(root,ledger); continue
+                  text=message(e,kind,lines,now_ms())
+                  ledger['entries'][key]['attempt_at_ms']=now_ms()
+                  ledger['entries'][key].update(send(text,token,chat))
+                  persist(root,ledger)
+              print('PASS: independent notification processing complete; details private')
+          
+          if __name__=='__main__':
+              try: main()
+              except Exception:
+                  print('ERROR: notification processing stopped; no automatic resend of claimed messages')
+                  raise SystemExit(1)
+          HV_NOTIFICATION_NOTIFY
+          cat > test_notify.py <<'HV_NOTIFICATION_TEST_NOTIFY'
+          import unittest, hashlib, json, copy
+          from notify import *
+          class Tests(unittest.TestCase):
+              def setUp(self):
+                  self.t=1000000; self.e=dict(t=self.t,target=self.t+H,decision='ACCEPT',capture_status='LIVE_WINDOW',result='PENDING',d=1,price=100,source_line=1)
+                  row=dict(model_inputs_usable=True,candidate=dict(prediction_time_ms=self.t,reference_price=100,rule_version='1.2',features=dict(prior_2h_high=103,prior_2h_low=100,all_oi_change_1h_pct=.4),advanced_features=dict(spot_imbalance=.05,futures_imbalance=.05)))
+                  self.lines=[json.dumps(row).encode()+b'\n'];self.e['source_sha']=hashlib.sha256(self.lines[0]).hexdigest()
+                  self.a=dict(version=AUDIT_VERSION,activation=1,events=[self.e]);self.l=dict(version=VERSION,activation=1,entries={})
+              def test_fresh(self):self.assertEqual(select(self.a,self.l,self.t+1)[0][1],'prediction')
+              def test_expiry(self):self.assertEqual(select(self.a,self.l,self.t+H)[0][1],'skip')
+              def test_old(self):self.a['activation']=self.t;self.l['activation']=self.t;self.assertEqual(select(self.a,self.l,self.t+1),[])
+              def test_overlap(self):self.e['decision']='OVERLAP';self.assertEqual(select(self.a,self.l,self.t+1),[])
+              def test_claim_no_repeat(self):self.l['entries'][key_for(self.e,'prediction')]={'status':'CLAIMED_NO_RETRY'};self.assertEqual(select(self.a,self.l,self.t+1),[])
+              def test_unknown_no_repeat(self):self.l['entries'][key_for(self.e,'prediction')]={'status':'UNKNOWN_NO_RETRY'};self.assertEqual(select(self.a,self.l,self.t+1),[])
+              def test_ack_no_repeat(self):self.l['entries'][key_for(self.e,'prediction')]={'status':'ACK'};self.assertEqual(select(self.a,self.l,self.t+1),[])
+              def test_verification(self):self.l['entries'][key_for(self.e,'prediction')]={'status':'ACK'};self.e['result']='HIT';self.assertEqual(select(self.a,self.l,self.t+H)[0][1],'verification')
+              def test_verification_dedup(self):self.l['entries'][key_for(self.e,'prediction')]={'status':'ACK'};self.l['entries'][key_for(self.e,'verification')]={'status':'ACK'};self.e['result']='HIT';self.assertEqual(select(self.a,self.l,self.t+H),[])
+              def test_missing_endpoint(self):self.l['entries'][key_for(self.e,'prediction')]={'status':'ACK'};self.e['result']='MISSING_ENDPOINT';self.assertEqual(select(self.a,self.l,self.t+H),[])
+              def test_integrity(self):self.e['endpoint_integrity']='MISSING_OR_CHANGED';self.assertEqual(select(self.a,self.l,self.t+1),[])
+              def test_source_changed(self):
+                  with self.assertRaises(ValueError):source(self.e,[b'{}\n'])
+              def test_message(self):self.assertIn('3.00%',message(self.e,'prediction',self.lines,self.t+1))
+              def test_verified_no_profit(self):self.e.update(result='HIT',return_pct=.08,net=-.02,endpoint_close=100.08);self.assertIn('-0.020%',message(self.e,'verification',[],self.t+H))
+              def test_unmatched_activation(self):self.l['activation']=2;self.assertRaises(ValueError,select,self.a,self.l,self.t+1)
+          if __name__=='__main__':unittest.main()
+          HV_NOTIFICATION_TEST_NOTIFY
+          python3 -m unittest -q test_notify
+          python3 notify.py
