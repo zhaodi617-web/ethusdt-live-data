@@ -1,25 +1,46 @@
-name: V1 PERSIST Notification Dry Run
+name: V1 PERSIST Research Notification Candidate
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [smoke, activate]
+        default: smoke
+        required: true
+      smoke_run:
+        description: Successful smoke run ID (activation only)
+        type: string
+        required: false
+  workflow_run:
+    workflows: ["Update OKX ETH Price"]
+    types: [completed]
+    branches: [main]
 permissions:
   contents: read
 concurrency:
-  group: v1-persist-notify-dry-run
+  group: v1-persist-notify-v1
   cancel-in-progress: false
 jobs:
-  dry-run:
-    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/main'
+  candidate:
+    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && vars.V1_PERSIST_NOTIFY_ENABLED == 'true'))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 3
     steps:
       - uses: actions/checkout@v4
         with:
           ref: main
           persist-credentials: false
-      - name: Test and read frozen candidates
+      - name: Test candidate and process research notification
         shell: bash
+        env:
+          MODE: ${{ github.event_name == 'workflow_run' && 'auto' || inputs.mode }}
+          SMOKE_RUN: ${{ inputs.smoke_run }}
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
           set -euo pipefail
+          umask 077
           cat > candidate.py <<'PERSIST_CANDIDATE'
           """Read-only V1-PERSIST notification eligibility and receipt candidate.
           No Telegram client, no production writes, no authority to activate.
@@ -87,7 +108,7 @@ jobs:
               stamp=lambda t:datetime.fromtimestamp(t/1000,timezone.utc).strftime('%m-%d %H:%M:%S UTC')
               return '\n'.join(['\U0001f7e2\u3010V1-PERSIST\uff5c\u4e0a\u6da8\u5ef6\u7eed\u7814\u7a76\u3011','\u7f16\u53f7\uff1a'+e['id'],f"\u53c2\u8003\u4ef7\u683c\uff1a{e['price']} USDT",'\u8bc4\u5206\uff1a+3 \u2192 +3','\u89c2\u5bdf\uff1a'+stamp(e['t']),'\u56fa\u5b9a\u7ec8\u70b9\uff1a'+stamp(e['target']),'\u72ec\u7acb15\u5206\u949f\u7814\u7a76\uff1b\u975e\u6b63\u5f0f\u4ea4\u6613\u6307\u4ee4\u3002'])
           PERSIST_CANDIDATE
-          cat > test_candidate.py <<'PERSIST_TESTS'
+          cat > test_candidate.py <<'PERSIST_TEST_CANDIDATE'
           import unittest
           from candidate import *
           T=START+3600000
@@ -132,15 +153,172 @@ jobs:
                   with self.assertRaises(ValueError):settle(reserve(e,{},NOW),e['id'],NOW+1,dict(message_id=0,telegram_date_ms=NOW))
               def test_message(self):self.assertIn('\u56fa\u5b9a\u7ec8\u70b9',message(self.event()))
           if __name__=='__main__':unittest.main(verbosity=2)
-          PERSIST_TESTS
-          python3 -m unittest -v test_candidate
-          python3 - <<'PERSIST_RUN'
-          import json, time, collections, subprocess
+          PERSIST_TEST_CANDIDATE
+          cat > delivery.py <<'PERSIST_DELIVERY'
+          """Research notification candidate, separate private ledger, no orders."""
+          import base64, json, os, re, time, signal, urllib.request, urllib.error, urllib.parse
+          from candidate import decisions, message, MAX_AGE, START, integer, digest
+          PRIVATE='zhaodi617-web/observer-ladder-private-data'
+          PREFIX='research/v1_persist_notify_v1/'
+          VERSION='v1_persist_notify_v1'
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**k): return None
+          def clock(): return time.time_ns()//1_000_000
+          class Store:
+              def __init__(self, token):
+                  if not token: raise ValueError('missing private storage credential')
+                  self.token=token; self.opener=urllib.request.build_opener(NoRedirect()); self.calls=0
+              def request(self, path, data=None):
+                  if not re.fullmatch(r'(activation|smoke/[0-9]+|events/[0-9]+/(reservation|result))\.json',path): raise ValueError('private path')
+                  self.calls+=1
+                  if self.calls>16: raise RuntimeError('request budget')
+                  url='https://api.github.com/repos/'+PRIVATE+'/contents/'+PREFIX+path
+                  if data is None: url+='?ref=main'
+                  req=urllib.request.Request(url,data=None if data is None else json.dumps(data).encode(),headers={'Authorization':'Bearer '+self.token,'Accept':'application/vnd.github+json','Content-Type':'application/json','User-Agent':'ObserverLadder-Persist'},method='GET' if data is None else 'PUT')
+                  try:
+                      with self.opener.open(req,timeout=8) as r:
+                          raw=r.read(200001); status=r.status
+                      if len(raw)>200000: raise ValueError('response size')
+                      return status,json.loads(raw)
+                  except urllib.error.HTTPError as e:
+                      if e.code in (404,409,422): return e.code,None
+                      raise RuntimeError('private API failure') from None
+              def read(self,path):
+                  status,obj=self.request(path)
+                  if status==404:return None
+                  if status!=200 or obj.get('encoding')!='base64': raise RuntimeError('private read failed')
+                  return json.loads(base64.b64decode(''.join(obj['content'].split()),validate=True))
+              def create(self,path,obj):
+                  # Create only: no sha, no overwrite; ambiguity is never permission to send.
+                  status,reply=self.request(path,{'message':'Record V1 PERSIST research notification metadata','branch':'main','content':base64.b64encode(json.dumps(obj,sort_keys=True,allow_nan=False).encode()).decode()})
+                  if status!=201:return False
+                  if not reply.get('commit',{}).get('sha'):raise RuntimeError('commit receipt missing')
+                  return self.read(path)==obj
+          def activate(store,now,run,source):
+              if store.read('activation.json') is not None:return 'ALREADY_ACTIVE'
+              obj=dict(version=VERSION,activation_ms=now,run_id=run,source_commit=source,research_only=True,live_order_allowed=False)
+              return 'ACTIVATED' if store.create('activation.json',obj) else 'ACTIVATION_UNCONFIRMED'
+          def smoke(store,run,now):
+              path=f'smoke/{run}.json'; obj=dict(version=VERSION,run_id=run,created_ms=now,send_authorized=False,official_score=False)
+              if store.read(path) is not None:return 'SMOKE_ALREADY_RECORDED'
+              return 'SMOKE_PERSISTED' if store.create(path,obj) else 'SMOKE_UNCONFIRMED'
+          def valid_activation(a,now):
+              return isinstance(a,dict) and a.get('version')==VERSION and integer(a.get('activation_ms')) and START<=a['activation_ms']<=now and a.get('research_only') is True and a.get('live_order_allowed') is False
+          def notify(store,rows,source,run,send,now=clock):
+              a=store.read('activation.json'); t=now()
+              if a is None:return {'status':'NOT_ACTIVE','sent':0}
+              if not valid_activation(a,t):raise ValueError('invalid activation record')
+              candidates=[e for e in decisions(rows,a['activation_ms'],t,{}) if e['status']=='DRY_RUN_ELIGIBLE']
+              if not candidates:return {'status':'NO_FRESH_SIGNAL','sent':0}
+              # Never batch multiple notifications from a delayed backlog.
+              e=candidates[-1]; p=f"events/{e['t']}/"; stamp=now()
+              if store.read(p+'reservation.json') is not None:return {'status':'ALREADY_RESERVED','sent':0}
+              if not e['t']<=stamp<=e['t']+MAX_AGE or stamp>=e['target']:return {'status':'EXPIRED','sent':0}
+              res=dict(version=VERSION,event_id=e['id'],event_hash=digest({k:e[k] for k in ('id','t','first','target','price','anchor','first_hash','second_hash')}),source_commit=source,run_id=run,reserved_ms=stamp,target_ms=e['target'],status='RESERVED_NO_RETRY')
+              if not store.create(p+'reservation.json',res):return {'status':'RESERVATION_UNCONFIRMED','sent':0}
+              t=now(); outcome=dict(version=VERSION,event_id=e['id'],reservation_hash=digest(res),attempt_ms=t)
+              if t<stamp or t+12000>e['t']+MAX_AGE or t+12000>=e['target']:
+                  outcome.update(status='EXPIRED_AFTER_RESERVE',settled_ms=t)
+              else:
+                  try:
+                      ack=send(message(e)); end=now()
+                      if not isinstance(ack,dict) or not integer(ack.get('message_id')) or ack['message_id']<=0 or not integer(ack.get('telegram_date_ms')) or not t-999<=ack['telegram_date_ms']<=end:raise ValueError('invalid ACK')
+                      outcome.update(status='ACK',settled_ms=end,**ack)
+                  except Exception:
+                      outcome.update(status='UNKNOWN_NO_RETRY',settled_ms=now())
+              persisted=store.create(p+'result.json',outcome)
+              return {'status':outcome['status'],'sent':int(outcome['status']=='ACK'),'receipt_persisted':persisted}
+          def telegram_send(text):
+              token=os.environ.get('TELEGRAM_BOT_TOKEN','');chat=os.environ.get('TELEGRAM_CHAT_ID','')
+              if not token or not chat:raise ValueError('missing notification credential')
+              data=urllib.parse.urlencode({'chat_id':chat,'text':text}).encode()
+              req=urllib.request.Request('https://api.telegram.org/bot'+token+'/sendMessage',data=data,method='POST')
+              def alarm(*_):raise TimeoutError('notification deadline')
+              signal.signal(signal.SIGALRM,alarm);signal.setitimer(signal.ITIMER_REAL,10)
+              try:
+                  with urllib.request.build_opener(NoRedirect()).open(req,timeout=8) as r:obj=json.loads(r.read(100001))
+              except Exception:raise RuntimeError('notification request uncertain') from None
+              finally:signal.setitimer(signal.ITIMER_REAL,0)
+              if obj.get('ok') is not True:raise ValueError('notification rejected')
+              m=obj['result'];return {'message_id':m['message_id'],'telegram_date_ms':m['date']*1000}
+          PERSIST_DELIVERY
+          cat > test_delivery.py <<'PERSIST_TEST_DELIVERY'
+          import unittest
+          from delivery import *
+          from test_candidate import A,B,T,NOW
+          class Fake:
+              def __init__(self):self.d={};self.fail=False;self.reads=[]
+              def read(self,p):self.reads.append(p);return self.d.get(p)
+              def create(self,p,obj):
+                  if p in self.d or self.fail:return False
+                  self.d[p]=obj;return True
+          class TestDelivery(unittest.TestCase):
+              def setUp(self):
+                  self.s=Fake();self.calls=0;self.run='123';self.src='a'*40
+              def ack(self,m):self.calls+=1;return {'message_id':1,'telegram_date_ms':NOW}
+              def run_notify(self,fn=None,now=None):return notify(self.s,[A,B],self.src,self.run,fn or self.ack,now or (lambda:NOW))
+              def active(self):return activate(self.s,T,self.run,self.src)
+              def test_no_activation(self):self.assertEqual(self.run_notify()['status'],'NOT_ACTIVE');self.assertEqual(self.calls,0)
+              def test_smoke(self):self.assertEqual(smoke(self.s,self.run,NOW),'SMOKE_PERSISTED');self.assertEqual(self.run_notify()['sent'],0)
+              def test_smoke_repeat(self):smoke(self.s,self.run,NOW);self.assertEqual(smoke(self.s,self.run,NOW+1),'SMOKE_ALREADY_RECORDED')
+              def test_activation_immutable(self):self.assertEqual(self.active(),'ACTIVATED');self.assertEqual(activate(self.s,NOW,self.run,self.src),'ALREADY_ACTIVE');self.assertEqual(self.s.d['activation.json']['activation_ms'],T)
+              def test_send_once(self):self.active();self.assertEqual(self.run_notify()['status'],'ACK');self.assertEqual(self.run_notify()['status'],'ALREADY_RESERVED');self.assertEqual(self.calls,1)
+              def test_reserve_failure(self):self.active();self.s.fail=True;self.assertEqual(self.run_notify()['status'],'RESERVATION_UNCONFIRMED');self.assertEqual(self.calls,0)
+              def test_uncertain(self):
+                  self.active()
+                  def fail(_):self.calls+=1;raise TimeoutError()
+                  self.assertEqual(self.run_notify(fail)['status'],'UNKNOWN_NO_RETRY');self.assertEqual(self.run_notify()['status'],'ALREADY_RESERVED');self.assertEqual(self.calls,1)
+              def test_expired(self):self.active();self.assertEqual(self.run_notify(now=lambda:NOW+6*60000)['status'],'NO_FRESH_SIGNAL');self.assertEqual(self.calls,0)
+              def test_late_after_reserve(self):
+                  self.active();ts=iter([NOW,NOW,NOW+5*60000]);self.assertEqual(self.run_notify(now=lambda:next(ts))['status'],'EXPIRED_AFTER_RESERVE');self.assertEqual(self.calls,0)
+              def test_preactivation(self):activate(self.s,T+1,self.run,self.src);self.assertEqual(self.run_notify()['status'],'NO_FRESH_SIGNAL')
+              def test_invalid_activation(self):self.s.d['activation.json']={'version':'wrong'};self.assertRaises(ValueError,self.run_notify)
+              def test_bad_ack(self):self.active();self.assertEqual(self.run_notify(lambda _:dict(message_id=0,telegram_date_ms=NOW))['status'],'UNKNOWN_NO_RETRY')
+              def test_receipt_failure_no_repeat(self):
+                  self.active();original=self.s.create
+                  self.s.create=lambda p,o:False if p.endswith('result.json') else original(p,o)
+                  self.assertFalse(self.run_notify()['receipt_persisted']);self.assertEqual(self.run_notify()['status'],'ALREADY_RESERVED');self.assertEqual(self.calls,1)
+              def test_reservation_precedes_send(self):
+                  self.active()
+                  def check(m):self.assertIn('events/'+str(B['observed_at_ms'])+'/reservation.json',self.s.d);return self.ack(m)
+                  self.assertEqual(self.run_notify(check)['sent'],1)
+          if __name__=='__main__':unittest.main()
+          PERSIST_TEST_DELIVERY
+          cat > runner.py <<'PERSIST_RUNNER'
+          import hashlib,json,os,subprocess,sys
           from pathlib import Path
-          from candidate import candidate_events, decisions, START
-          now=time.time_ns()//1000000
-          rows=[json.loads(x) for x in Path('v1_lifecycle_observations.jsonl').read_text().splitlines() if x.strip()]
-          events=candidate_events(rows,now)
-          review=decisions(rows,max(START,now-86400000),now,{})
-          print(json.dumps({'mode':'READ_ONLY_DRY_RUN','official_score':False,'send_authorized':False,'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'source_blob':subprocess.check_output(['git','hash-object','v1_lifecycle_observations.jsonl'],text=True).strip(),'rows':len(rows),'frozen_candidates':len(events),'historical_shadow_24h':dict(collections.Counter(x['status'] for x in review)),'asof_ms':now},sort_keys=True))
-          PERSIST_RUN
+          from delivery import Store,smoke,activate,notify,telegram_send,clock,VERSION
+          REPO='zhaodi617-web/ethusdt-live-data'
+          def main():
+              if os.environ.get('GITHUB_REPOSITORY')!=REPO or os.environ.get('GITHUB_REF')!='refs/heads/main' or os.environ.get('GITHUB_RUN_ATTEMPT')!='1':raise ValueError('run scope')
+              run=os.environ['GITHUB_RUN_ID']; event=os.environ['GITHUB_EVENT_NAME']; mode=os.environ['MODE'];
+              if not run.isdigit():raise ValueError('run id')
+              payload=json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text())
+              if event=='workflow_run':
+                  w=payload['workflow_run']
+                  if mode!='auto' or w.get('conclusion')!='success' or w.get('head_branch')!='main' or w.get('head_repository',{}).get('full_name')!=REPO or w.get('path','').split('@')[0]!='.github/workflows/update-okx.yml':raise ValueError('trigger scope')
+              elif event!='workflow_dispatch' or mode not in ('smoke','activate'):raise ValueError('manual mode')
+              store=Store(os.environ.pop('PRIVATE_DATA_TOKEN',''))
+              source=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
+              codehash=hashlib.sha256(b''.join(Path(x).read_bytes() for x in ('candidate.py','delivery.py','runner.py'))).hexdigest()
+              if mode=='smoke':
+                  path=f'smoke/{run}.json'; receipt=dict(version=VERSION,run_id=run,created_ms=clock(),send_authorized=False,official_score=False,code_sha256=codehash,source_commit=source)
+                  out={'status':'SMOKE_PERSISTED' if store.create(path,receipt) else 'SMOKE_UNCONFIRMED','sent':0}
+              elif mode=='activate':
+                  sid=os.environ.get('SMOKE_RUN','')
+                  if not sid.isdigit():raise ValueError('smoke run id required')
+                  receipt=store.read(f'smoke/{sid}.json')
+                  if not isinstance(receipt,dict) or receipt.get('version')!=VERSION or receipt.get('code_sha256')!=codehash or receipt.get('send_authorized') is not False:raise ValueError('matching smoke receipt required')
+                  out={'status':activate(store,clock(),run,source),'sent':0}
+              else:
+                  rows=[json.loads(x) for x in Path('v1_lifecycle_observations.jsonl').read_text().splitlines() if x.strip()]
+                  out=notify(store,rows,source,run,telegram_send)
+              print(json.dumps(dict(out,requests=store.calls,mode=mode,official_score=False),sort_keys=True))
+              return 0 if out['status'] in ('SMOKE_PERSISTED','ACTIVATED','ALREADY_ACTIVE','NOT_ACTIVE','NO_FRESH_SIGNAL','ALREADY_RESERVED','EXPIRED','EXPIRED_AFTER_RESERVE','ACK') and out.get('receipt_persisted',True) else 1
+          if __name__=='__main__':
+              try:sys.exit(main())
+              except Exception as e:
+                  print(json.dumps({'status':'BLOCKED','error_type':type(e).__name__,'official_score':False}));sys.exit(1)
+          PERSIST_RUNNER
+          python3 -m unittest -q test_candidate test_delivery
+          timeout --signal=KILL 100s python3 -B runner.py
