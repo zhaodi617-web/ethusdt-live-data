@@ -1,0 +1,320 @@
+name: CG2-HV Forward Audit
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'probe first; activate only after successful probe; observe for manual audit'
+        required: true
+        type: choice
+        default: probe
+        options:
+          - probe
+          - activate
+          - observe
+  schedule:
+    - cron: '9-59/5 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: cg2-hv-forward-v1
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: github.ref == 'refs/heads/main' && vars.CG_STORAGE_AUTHORIZED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout private storage
+        uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: private-storage
+      - name: Test and prepare isolated ledger
+        env:
+          HV_MODE: ${{ github.event_name == 'schedule' && 'observe' || inputs.mode }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cg2-hv-forward"
+          cd "$RUNNER_TEMP/cg2-hv-forward"
+          cat > check.py <<'HV_FORWARD_0'
+          """Pure candidate logic; no network, persistence, production writes or alerts."""
+          import math
+          M=60000
+          H=60*M
+
+          def num(x): return type(x) in (int,float) and math.isfinite(x)
+
+          def classify(row):
+              try:
+                  c=row['candidate']; f=c['features']; a=c['advanced_features']
+                  t=c['prediction_time_ms']; observed=row['observed_at_ms']; p=c['reference_price']; hi=f['prior_2h_high']; lo=f['prior_2h_low']; s=a['spot_imbalance']; u=a['futures_imbalance']; oi=f['all_oi_change_1h_pct']
+                  if not all(map(num,(t,observed,p,hi,lo,s,u,oi))) or type(t)!=int or type(observed)!=int or t<=0 or observed<t or not 0<lo<=hi or p<=0: return ('INVALID',None)
+                  amp=100*(hi-lo)/p
+                  d=1 if s>=.05 and u>=.05 else -1 if s<=-.05 and u<=-.05 else 0
+                  return ('QUALIFIED' if amp>=3 and oi>=.4 and d else 'ABSTAIN',dict(t=t,observed=observed,target=t+H,price=p,d=d,amplitude=amp,momentum=f.get('price_return_1h_pct'),source_usable=row.get('model_inputs_usable'),market_time=c.get('reference_market_time_ms')))
+              except (KeyError,TypeError,ValueError): return ('INVALID',None)
+
+          def decide(row, activation, first_seen, last_target):
+              label,x=classify(row)
+              if x is None: return dict(decision=label)
+              x.update(first_seen=first_seen,decision=label)
+              if x['t']<=activation: x['decision']='PRE_ACTIVATION'
+              elif first_seen<x['observed'] or first_seen<=activation: x['decision']='INVALID_VISIBILITY'
+              elif label=='QUALIFIED':
+                  x['decision']='OVERLAP' if x['t']<last_target else 'ACCEPT'
+                  x['capture_status']='EXPIRED' if first_seen>=x['target'] else 'LIVE_WINDOW'
+              return x
+
+          def evaluate(x,bars,now):
+              if x.get('decision')!='ACCEPT': return {'result':'NOT_ACCEPTED'}
+              end=((x['target']+M-1)//M)*M
+              if now<end: return {'result':'PENDING'}
+              p=bars.get(end-M)
+              if not num(p) or p<=0: return {'result':'MISSING_ENDPOINT'}
+              r=100*x['d']*(p/x['price']-1)
+              out=dict(result='HIT' if r>.05 else 'MISS' if r<-.05 else 'FLAT',net=r-.1,return_pct=r,endpoint_close=p)
+              start=((x['first_seen']+M-1)//M)*M
+              if x['first_seen']>=x['target'] or start>=end: out['proxy_status']='NO_REMAINING_WINDOW'
+              else:
+                  entry=bars.get(start-M)
+                  if not num(entry) or entry<=0: out['proxy_status']='MISSING_ENTRY'
+                  else: out.update(proxy_status='COMPLETE',proxy_net=100*x['d']*(p/entry-1)-.1)
+              return out
+          HV_FORWARD_0
+          cat > hv_audit.py <<'HV_FORWARD_1'
+          """Isolated CG2-HV prospective audit. No network or notifications."""
+          import hashlib,json,math,os,time,sys,copy
+          from pathlib import Path
+          from check import classify,evaluate,M,H,num
+          VERSION='cg2_hv_1.0_integration_candidate'
+          def digest(b): return hashlib.sha256(b).hexdigest()
+          def canonical(x): return json.dumps(x,sort_keys=True,separators=(',',':'),allow_nan=False).encode()
+          def parse(raw):
+              if raw and not raw.endswith(b'\n'): raise ValueError('incomplete source line')
+              return raw.splitlines(keepends=True)
+          def close_bars(raw):
+              src=json.loads(raw); out={}
+              for key,v in src.items():
+                  k=int(key)
+                  if k%M or not isinstance(v,list) or len(v)!=3 or not all(num(x) and x>0 for x in v) or not v[1]<=v[2]<=v[0]: raise ValueError('invalid minute cache')
+                  out[k]=v
+              return out
+          def ingest(old,raw,bars,now):
+              lines=parse(raw)
+              if old is None:
+                  return dict(version=VERSION,activation=now,prefix_count=len(lines),prefix_sha=digest(raw),last_run=now,events=[],last_target=0,missing_slots=[],promotion_authorized=False)
+              state=copy.deepcopy(old)
+              if state['version']!=VERSION or now<state['last_run']: raise ValueError('state version/clock')
+              count=state['prefix_count']
+              if len(lines)<count or digest(b''.join(lines[:count]))!=state['prefix_sha']: raise ValueError('source prefix changed')
+              prior_t=state.get('last_observed',state['activation']); seen={x.get('t') for x in state['events'] if x.get('t') is not None}
+              for i,line in enumerate(lines[count:],count+1):
+                  event=dict(source_line=i,source_sha=digest(line),first_seen=now,decision='INVALID',result='NOT_ACCEPTED')
+                  try: row=json.loads(line)
+                  except (ValueError,UnicodeError): state['events'].append(event); continue
+                  if not isinstance(row,dict): state['events'].append(event); continue
+                  label,x=classify(row)
+                  if x is None: state['events'].append(event); continue
+                  event.update(x); t=x['t']; obs=x['observed']; c=row['candidate']; a=c['advanced_features']
+                  stamps={k:v for k,v in [('market',c.get('reference_market_time_ms')),('oi',c.get('cg_oi_snapshot_ms')),('collected',a.get('source_collected_at_ms')),('period',a.get('cvd_period_start_ms'))]}
+                  event['source_ages_sec']={k:(t-v)/1000 if type(v)==int else None for k,v in stamps.items()}
+                  event['exchange_timestamps_verified']=row.get('source_exchange_timestamps_verified') is True
+                  event['source_rule_version']=c.get('rule_version')
+                  if t<=state['activation']: event['decision']='PRE_ACTIVATION'
+                  elif t in seen: event['decision']='DUPLICATE_TIME'
+                  elif obs<prior_t: event['decision']='LATE_OUT_OF_ORDER'
+                  elif obs>now or any(type(v)!=int or not 0<v<=t for v in stamps.values()): event['decision']='INVALID_TIMESTAMPS'
+                  elif row.get('model_inputs_usable') is not True or c.get('rule_version')!='1.2': event['decision']='UNUSABLE_SOURCE'
+                  elif label!='QUALIFIED': event['decision']=label
+                  elif t<state['last_target']: event['decision']='OVERLAP'
+                  else:
+                      event.update(decision='ACCEPT',result='PENDING',capture_status='EXPIRED' if now>=x['target'] else 'LIVE_WINDOW')
+                      state['last_target']=x['target']
+                  seen.add(t)
+                  if state['activation']<obs<=now and obs>=prior_t:
+                      if obs-prior_t>390000: state['missing_slots'].append({'after_ms':prior_t,'before_ms':obs,'gap_seconds':(obs-prior_t)/1000})
+                      prior_t=obs
+                  state['events'].append(event)
+              state.update(prefix_count=len(lines),prefix_sha=digest(raw),last_run=now,last_observed=prior_t)
+              closes={k:v[2] for k,v in bars.items() if k+M<=now}
+              for x in state['events']:
+                  if x['decision']!='ACCEPT': continue
+                  end=((x['target']+M-1)//M)*M-M
+                  if 'endpoint_close' in x and (end not in closes or closes[end]!=x['endpoint_close']):
+                      # Preserve verified result, flag integrity instead of rewriting it.
+                      x['endpoint_integrity']='MISSING_OR_CHANGED'; continue
+                  if x['result'] in ('PENDING','MISSING_ENDPOINT'):
+                      x.update(evaluate(x,closes,now))
+                  if x['result'] in ('HIT','MISS','FLAT'):
+                      if x.get('proxy_status')=='MISSING_ENTRY':
+                          v=evaluate(x,closes,now)
+                          for k in ('proxy_status','proxy_net'):
+                              if k in v:x[k]=v[k]
+                      keys=list(range(((x['t']+M-1)//M)*M,x['target']-M+1,M))
+                      if keys and all(k in bars for k in keys):
+                          p=x['price']; d=x['d']; fav=[100*d*(bars[k][0 if d==1 else 1]/p-1) for k in keys]; adv=[-100*d*(bars[k][1 if d==1 else 0]/p-1) for k in keys]
+                          if 'mfe' not in x:x.update(mfe=max(0,*fav),mae=max(0,*adv),path_status='COMPLETE')
+                      elif 'mfe' not in x:x['path_status']='MISSING'
+                      m=x.get('momentum'); r=x['return_pct']
+                      if num(m) and m!=0:x['momentum_control_net']=r*x['d']*(1 if m>0 else -1)-.1
+              return state
+          def summarize(s):
+              from collections import Counter
+              a=[x for x in s['events'] if x['decision']=='ACCEPT']; v=[x for x in a if x['result'] in ('HIT','MISS','FLAT')]; h=sum(x['result']=='HIT' for x in v); m=sum(x['result']=='MISS' for x in v)
+              live=[x for x in v if x.get('proxy_status')=='COMPLETE']; return dict(activation=s['activation'],decisions=dict(Counter(x['decision'] for x in s['events'])),results=dict(Counter(x['result'] for x in a)),directional=h+m,hit_rate=100*h/(h+m) if h+m else None,net=sum(x['net'] for x in v)/len(v) if v else None,visibility_complete=len(live),visibility_net=sum(x['proxy_net'] for x in live)/len(live) if live else None,gaps=len(s['missing_slots']),integrity_clear=not any(x.get('endpoint_integrity') for x in a),promotion_authorized=False)
+          def atomic(path,obj):
+              tmp=path.with_suffix('.tmp'); tmp.write_bytes(canonical(obj)+b'\n'); os.replace(tmp,path)
+          def main():
+              root=Path(sys.argv[1]); out=root/'research/cg2_hv_v1'; out.mkdir(parents=True,exist_ok=True)
+              path=out/'state.json'; old=json.loads(path.read_bytes()) if path.exists() else None
+              raw=(root/'models/cg_v2/cg_direction_v2_observations.jsonl').read_bytes(); now=int(time.time()*1000)
+              bars=close_bars((root/'research/advantage_portfolio_v1/minute_cache.json').read_bytes())
+              s=ingest(old,raw,bars,now); atomic(path,s); atomic(out/'summary.json',summarize(s)); print(json.dumps(summarize(s),indent=2))
+          if __name__=='__main__':main()
+          HV_FORWARD_1
+          cat > test_check.py <<'HV_FORWARD_2'
+          import unittest,copy
+          from check import *
+          def row(t=1000000):
+              return {'observed_at_ms':t+10,'candidate':{'prediction_time_ms':t,'reference_price':100,'features':{'prior_2h_high':103,'prior_2h_low':100,'all_oi_change_1h_pct':.4,'price_return_1h_pct':1},'advanced_features':{'spot_imbalance':.05,'futures_imbalance':.05}}}
+          class Test(unittest.TestCase):
+              def test_boundary(self): self.assertEqual(classify(row())[0],'QUALIFIED')
+              def test_low_amp(self):
+                  r=row();r['candidate']['features']['prior_2h_high']=102.99;self.assertEqual(classify(r)[0],'ABSTAIN')
+              def test_opposing(self):
+                  r=row();r['candidate']['advanced_features']['futures_imbalance']=-.05;self.assertEqual(classify(r)[0],'ABSTAIN')
+              def test_short(self):
+                  r=row();r['candidate']['advanced_features']={'spot_imbalance':-.05,'futures_imbalance':-.05};self.assertEqual(classify(r)[1]['d'],-1)
+              def test_oi(self):
+                  r=row();r['candidate']['features']['all_oi_change_1h_pct']=.399;self.assertEqual(classify(r)[0],'ABSTAIN')
+              def test_missing(self): self.assertEqual(classify({})[0],'INVALID')
+              def test_activation(self): self.assertEqual(decide(row(),1000000,1000100,0)['decision'],'PRE_ACTIVATION')
+              def test_overlap(self): self.assertEqual(decide(row(),1,1000100,1000001)['decision'],'OVERLAP')
+              def test_nonoverlap_boundary(self): self.assertEqual(decide(row(),1,1000100,1000000)['decision'],'ACCEPT')
+              def test_visibility(self): self.assertEqual(decide(row(),1,1000001,0)['decision'],'INVALID_VISIBILITY')
+              def test_pending(self): self.assertEqual(evaluate(decide(row(),1,1000100,0),{},1000200)['result'],'PENDING')
+              def test_missing_endpoint(self): self.assertEqual(evaluate(decide(row(),1,1000100,0),{},5000000)['result'],'MISSING_ENDPOINT')
+              def test_expired(self):
+                  x=decide(row(),1,5000000,0);end=((x['target']+M-1)//M)*M;self.assertEqual(evaluate(x,{end-M:101},5000000)['proxy_status'],'NO_REMAINING_WINDOW')
+              def test_hit_but_loss(self):
+                  x=decide(row(),1,1000100,0);end=((x['target']+M-1)//M)*M;r=evaluate(x,{end-M:100.08},5000000);self.assertEqual(r['result'],'HIT');self.assertLess(r['net'],0)
+              def test_flat(self):
+                  x=decide(row(),1,1000100,0);end=((x['target']+M-1)//M)*M;self.assertEqual(evaluate(x,{end-M:100},5000000)['result'],'FLAT')
+              def test_proxy(self):
+                  x=decide(row(),1,1000100,0);end=((x['target']+M-1)//M)*M;start=((x['first_seen']+M-1)//M)*M;r=evaluate(x,{end-M:101,start-M:100.5},5000000);self.assertEqual(r['proxy_status'],'COMPLETE');self.assertLess(r['proxy_net'],r['net'])
+          if __name__=='__main__': unittest.main(verbosity=2)
+          HV_FORWARD_2
+          cat > test_integration.py <<'HV_FORWARD_3'
+          import unittest,copy,json
+          from hv_audit import *
+          from test_check import row
+
+          def real(t):
+              r=row(t);c=r['candidate'];r['model_inputs_usable']=True;c.update(rule_version='1.2',reference_market_time_ms=t-1,cg_oi_snapshot_ms=t-2);c['advanced_features'].update(source_collected_at_ms=t-3,cvd_period_start_ms=t-4);return r
+          def raw(*rows):return b''.join(canonical(r)+b'\n' for r in rows)
+          class Integration(unittest.TestCase):
+              def setUp(self):self.base=raw(real(900000));self.s=ingest(None,self.base,{},1000000);self.r=real(1100000);self.new=self.base+raw(self.r)
+              def runnew(self,r=None,now=1200000,bars=None):return ingest(self.s,self.base+raw(r or self.r),bars or {},now)
+              def test_activation(self):self.assertEqual(self.s['events'],[])
+              def test_accept(self):self.assertEqual(self.runnew()['events'][0]['decision'],'ACCEPT')
+              def test_rerun(self):
+                  a=self.runnew();b=ingest(a,self.new,{},1300000);self.assertEqual(a['events'],b['events'])
+              def test_prefix_edit(self):
+                  with self.assertRaises(ValueError):ingest(self.s,raw(real(800000)),{},1200000)
+              def test_prefix_truncate(self):
+                  with self.assertRaises(ValueError):ingest(self.s,b'',{},1200000)
+              def test_partial_line(self):
+                  with self.assertRaises(ValueError):ingest(self.s,self.new[:-1],{},1200000)
+              def test_overlap(self):
+                  a=ingest(self.s,self.new+raw(real(1150000)),{},1200000);self.assertEqual(a['events'][1]['decision'],'OVERLAP')
+              def test_old_late(self):self.assertEqual(self.runnew(real(950000))['events'][0]['decision'],'PRE_ACTIVATION')
+              def test_future_timestamp(self):
+                  r=copy.deepcopy(self.r);r['candidate']['cg_oi_snapshot_ms']=2000000;self.assertEqual(self.runnew(r)['events'][0]['decision'],'INVALID_TIMESTAMPS')
+              def test_unusable(self):
+                  r=copy.deepcopy(self.r);r['model_inputs_usable']=False;self.assertEqual(self.runnew(r)['events'][0]['decision'],'UNUSABLE_SOURCE')
+              def test_duplicate(self):
+                  a=ingest(self.s,self.new+raw(self.r),{},1200000);self.assertEqual(a['events'][1]['decision'],'DUPLICATE_TIME')
+              def test_gap(self):self.assertTrue(self.runnew(real(1600000),1700000)['missing_slots'])
+              def test_expired(self):self.assertEqual(self.runnew(now=5000000)['events'][0]['capture_status'],'EXPIRED')
+              def test_missing(self):self.assertEqual(self.runnew(now=5000000)['events'][0]['result'],'MISSING_ENDPOINT')
+              def test_endpoint(self):
+                  a=self.runnew();k=((self.r['candidate']['prediction_time_ms']+H+M-1)//M)*M-M;b=ingest(a,self.new,{k:[102,100,101]},5000000);self.assertEqual(b['events'][0]['result'],'HIT');c=ingest(b,self.new,{k:[102,98,99]},5100000);self.assertEqual(c['events'][0]['result'],'HIT');self.assertFalse(summarize(c)['integrity_clear'])
+              def test_never_promote(self):self.assertFalse(summarize(self.runnew())['promotion_authorized'])
+              def test_cache_validation(self):
+                  with self.assertRaises(ValueError):close_bars(b'{"60000":[90,95,100]}')
+          if __name__=='__main__':unittest.main(verbosity=2)
+          HV_FORWARD_3
+          cat > runner.py <<'HV_FORWARD_4'
+          import json, os, time
+          from pathlib import Path
+          from hv_audit import ingest, close_bars, atomic, summarize, VERSION
+          root=Path(os.environ['GITHUB_WORKSPACE'])/'private-storage'
+          out=root/'research/cg2_hv_v1'
+          probe=out/'persistence_probe.json'
+          state=out/'state.json'
+          summary=out/'summary.json'
+          mode=os.environ['HV_MODE']
+          now=int(time.time()*1000)
+          if mode not in ('probe','activate','observe'): raise ValueError('invalid mode')
+          if mode=='probe':
+              if state.exists(): raise ValueError('already activated; probe disabled')
+              out.mkdir(parents=True,exist_ok=True)
+              atomic(probe,{'protocol':VERSION,'run_id':os.environ['GITHUB_RUN_ID'],'written_at_ms':now,'simulation_only':True,'score_written':False})
+              print('PASS: synthetic persistence probe prepared; no prediction.')
+          else:
+              if not state.exists() and mode=='observe':
+                  print('SKIP: not activated')
+                  raise SystemExit(0)
+              if mode=='activate' and state.exists(): raise ValueError('already activated; cannot reset')
+              if not probe.exists() or json.loads(probe.read_bytes()).get('protocol')!=VERSION: raise ValueError('verified persistence probe required')
+              old=json.loads(state.read_bytes()) if state.exists() else None
+              raw=(root/'models/cg_v2/cg_direction_v2_observations.jsonl').read_bytes()
+              bars=close_bars((root/'research/advantage_portfolio_v1/minute_cache.json').read_bytes())
+              # First-seen is local discovery, not notification or commit visibility.
+              now=int(time.time()*1000)
+              s=ingest(old,raw,bars,now)
+              if old is None and s['events']: raise ValueError('activation must be empty')
+              q=summarize(s)
+              q['research_only']=True
+              q['telegram_enabled']=False
+              q['official_prediction_score']=False
+              q['expired_accepted']=sum(x.get('capture_status')=='EXPIRED' for x in s['events'] if x.get('decision')=='ACCEPT')
+              q['source_discovery_only']=True
+              atomic(state,s); atomic(summary,q)
+              print('PASS: independent research state prepared; no alert.')
+          HV_FORWARD_4
+          python3 -m unittest -q test_check test_integration
+          python3 runner.py
+      - name: Save only independent private research files
+        working-directory: private-storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          dir=research/cg2_hv_v1
+          if [ ! -d "$dir" ]; then exit 0; fi
+          git config user.name 'observer-ladder-audit'
+          git config user.email 'observer-ladder-audit@users.noreply.github.com'
+          for file in persistence_probe.json state.json summary.json; do
+            if [ -f "$dir/$file" ]; then git add -- "$dir/$file"; fi
+          done
+          if git diff --cached --quiet; then exit 0; fi
+          if git diff --cached --name-only | grep -Ev '^research/cg2_hv_v1/(persistence_probe|state|summary)\.json$'; then exit 1; fi
+          base=$(git rev-parse HEAD)
+          git commit -m 'Update independent CG2-HV research ledger' >/dev/null
+          for attempt in 1 2 3; do
+            git fetch origin main --quiet
+            if ! git diff --quiet "$base" origin/main -- "$dir"; then
+              echo 'Concurrent research directory modification; abort without overwriting.'
+              exit 1
+            fi
+            if git rebase origin/main >/dev/null 2>&1 && git push origin HEAD:main >/dev/null 2>&1; then
+              echo 'PASS: independent private ledger saved.'
+              exit 0
+            fi
+            git rebase --abort >/dev/null 2>&1 || true
+            sleep 3
+          done
+          exit 1
