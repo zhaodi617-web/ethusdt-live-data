@@ -8,6 +8,7 @@ No trading instructions; does not modify prediction/verification JSONL.
 """
 
 import json
+import math
 import os
 import time
 import urllib.parse
@@ -22,6 +23,8 @@ STATE = Path("cg_direction_telegram_state.json")
 PREDICTION_AGE_MS = 15 * 60 * 1000
 VERIFICATION_AGE_MS = 20 * 60 * 1000
 VALID_SIGNALS = {"CG_UP", "CG_DOWN"}
+# Same frozen start and input freshness conditions as Advantage Portfolio.
+SPECIAL_START_MS = 1796364000000
 
 # Display timezone only.
 # Model timestamps and verification remain in UTC.
@@ -105,13 +108,43 @@ def direction_name(signal):
     }.get(signal, "不确定")
 
 
+def is_special_down(p):
+    """Display classification only; never changes delivery eligibility."""
+    def num(x):
+        return type(x) in (int, float) and math.isfinite(x)
+
+    if not isinstance(p, dict):
+        return False
+    t = p.get("prediction_time_ms")
+    price = p.get("reference_price")
+    oi_values = p.get("oi_change_1h_pct")
+    oi = oi_values.get("All") if isinstance(oi_values, dict) else None
+    if not (p.get("model") == "cg_direction_v1"
+            and p.get("rule_version") == "1.0"
+            and p.get("score") == -4
+            and p.get("signal") == "CG_DOWN"
+            and p.get("simulation_only") is True
+            and num(t) and t >= SPECIAL_START_MS
+            and num(price) and price > 0
+            and num(oi) and oi >= 0):
+        return False
+    return all(num(p.get(k)) and 0 <= t - p[k] <= age
+               for k, age in (("reference_market_time_ms", 5 * 60000),
+                              ("cg_oi_snapshot_ms", 20 * 60000),
+                              ("cg_taker_snapshot_ms", 20 * 60000)))
+
+
 def prediction_message(p, id_map):
     buy = p.get("taker_buy_pct", {})
     ts = int(p["prediction_time_ms"])
     label = label_for(ts, id_map)
+    special = is_special_down(p)
+    extra = ([f"全市场OI过去1小时变化：{p['oi_change_1h_pct']['All']:+.2f}%",
+              "专项条件：−4资金共振＋OI非负"] if special else [])
 
     return "\n".join([
-        "【Observer Ladder｜CG 方向预测】",
+        ("【Observer Ladder｜CG 专项下跌预测】" if special
+         else "【Observer Ladder｜CG 方向预测】"),
         "编号：" + label,
         "",
         "方向：" + direction_name(p["signal"]),
@@ -125,6 +158,7 @@ def prediction_message(p, id_map):
         "全市场：" + str(buy.get("All", "未知")) + "%",
         "Binance：" + str(buy.get("Binance", "未知")) + "%",
         "OKX：" + str(buy.get("OKX", "未知")) + "%",
+        *extra,
         "",
         "状态：等待核验",
         "核验消息将使用同一编号。",
@@ -132,7 +166,7 @@ def prediction_message(p, id_map):
     ])
 
 
-def verification_message(v, id_map):
+def verification_message(v, id_map, original=None):
     ts = int(v["prediction_time_ms"])
     label = label_for(ts, id_map)
 
@@ -152,8 +186,12 @@ def verification_message(v, id_map):
         "ABSTAIN": "ABSTAIN｜弃权"
     }.get(result, str(result))
 
+    special = is_special_down(original) and v.get("signal") == "CG_DOWN"
+    extra = (["核验口径：原CG1的15分钟K线终点；专项分钟成绩以独立账本为准。"]
+             if special else [])
     return "\n".join([
-        "【Observer Ladder｜CG 方向核验】",
+        ("【Observer Ladder｜CG 专项下跌核验】" if special
+         else "【Observer Ladder｜CG 方向核验】"),
         "对应预测：" + label,
         "",
         "核验结果：" + result_text,
@@ -164,6 +202,7 @@ def verification_message(v, id_map):
         "参考价：" + str(v["reference_price"]) + " USDT",
         "核验价：" + str(v["verification_price"]) + " USDT",
         "价格变化：" + change_text,
+        *extra,
         "",
         "只核验方向，不代表实际交易收益。"
     ])
@@ -174,6 +213,9 @@ def collect_events(now):
 
     predictions = read_jsonl(PREDICTIONS)
     id_map = prediction_id_map(predictions)
+    original_by_ts = {int(p["prediction_time_ms"]): p for p in predictions
+                      if p.get("model") == "cg_direction_v1"
+                      and p.get("prediction_time_ms") is not None}
     sent_predictions = set(load_state().get("sent_events", []))
 
     for p in predictions:
@@ -216,7 +258,7 @@ def collect_events(now):
         events.append((
             created,
             "verification:" + str(ts),
-            verification_message(v, id_map)
+            verification_message(v, id_map, original_by_ts.get(ts))
         ))
 
     return sorted(events, key=lambda x: x[0])
@@ -266,7 +308,12 @@ def _format_notification(message):
         return message
     old = lines[0]
     key = _field(lines, "编号：")
-    if old == "【Observer Ladder｜CG 方向预测】":
+    if old == "【Observer Ladder｜CG 专项下跌预测】":
+        lines[0] = "🔴【CG1-专项下跌｜预测】"
+    elif old == "【Observer Ladder｜CG 专项下跌核验】":
+        result = _field(lines, "核验结果：").split("｜", 1)[0]
+        lines[0] = _result_title("CG1-专项下跌", result)
+    elif old == "【Observer Ladder｜CG 方向预测】":
         lines[0] = _direction_title("CG1", _direction(_field(lines, "方向：")), "预警")
     elif old == "【Observer Ladder｜CG 方向核验】":
         result = _field(lines, "核验结果：").split("｜", 1)[0]
