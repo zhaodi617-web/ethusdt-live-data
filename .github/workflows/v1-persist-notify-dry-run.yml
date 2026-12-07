@@ -1,0 +1,146 @@
+name: V1 PERSIST Notification Dry Run
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: v1-persist-notify-dry-run
+  cancel-in-progress: false
+jobs:
+  dry-run:
+    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Test and read frozen candidates
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > candidate.py <<'PERSIST_CANDIDATE'
+          """Read-only V1-PERSIST notification eligibility and receipt candidate.
+          No Telegram client, no production writes, no authority to activate.
+          """
+          import math, json, hashlib
+          from collections import defaultdict
+          from datetime import datetime, timezone
+          START=1796364000000
+          RULE='1.0_restored_2026_11_24'
+          M=60000
+          MAX_AGE=5*M  # proposed notification-only gate, not a model filter
+          VERSION='v1_persist_notify_candidate_1'
+          def num(x): return type(x) in (int,float) and math.isfinite(x)
+          def integer(x): return type(x) is int
+          def digest(x): return hashlib.sha256(json.dumps(x,sort_keys=True,separators=(',',':'),allow_nan=False).encode()).hexdigest()
+          def candidate_events(rows, now):
+              """Replicate frozen candidate selector for well-formed observations; fail closed on conflicts."""
+              anchors=defaultdict(list); seen={}
+              for x in sorted(rows,key=lambda a:a['observed_at_ms']):
+                  t=x['observed_at_ms']
+                  if not integer(t) or t>now: raise ValueError('invalid/future observation time')
+                  h=digest(x)
+                  if t in seen:
+                      if seen[t]!=h: raise ValueError('conflicting observation')
+                      continue
+                  seen[t]=h
+                  p=x.get('candidate',{}).get('reference_price')
+                  if x.get('rule_version')!=RULE or x.get('timestamps_valid') is not True or x.get('anchor_prediction_time_ms') is None or not num(p) or p<=0:continue
+                  if t>=x['anchor_target_time_ms']:continue
+                  anchors[x['anchor_prediction_time_ms']].append(x)
+              out=[]
+              for a in anchors.values():
+                  i=next((i for i,x in enumerate(a) if x.get('candidate_score')==3 and x.get('candidate_signal')=='EARLY_UP'),None)
+                  if i is None or i+1==len(a):continue
+                  x,y=a[i],a[i+1]; t=y['observed_at_ms']; first=x['observed_at_ms']
+                  if first<START or y['slot']!=x['slot']+1 or not 210000<=t-first<=390000:continue
+                  if y.get('candidate_score')!=3 or y.get('candidate_signal')!='EARLY_UP':continue
+                  out.append(dict(id=f'V1_PERSIST_UP_15M:{t}',t=t,first=first,target=t+15*M,price=y['candidate']['reference_price'],anchor=y['anchor_prediction_time_ms'],first_hash=digest(x),second_hash=digest(y)))
+              return sorted(out,key=lambda x:x['t'])
+          def decisions(rows, activation, now, receipts):
+              """Dry run only. Activation is a proposed future notification activation, not model activation."""
+              if not integer(activation) or not integer(now) or not START<=activation<=now: raise ValueError('activation')
+              out=[]
+              for e in candidate_events(rows,now):
+                  if e['first']<activation:status='PREACTIVATION'
+                  elif e['id'] in receipts:status='ALREADY_RESERVED'
+                  elif now>=e['target'] or now-e['t']>MAX_AGE:status='EXPIRED'
+                  else:status='DRY_RUN_ELIGIBLE'
+                  out.append(dict(e,status=status,first_read_ms=now,age_ms=now-e['t'],remaining_ms=max(0,e['target']-now),official_score=False,send_authorized=False))
+              return out
+          def reserve(e, ledger, now):
+              """Candidate state transition only. A durable CAS reservation must precede any future external send."""
+              if e['status']!='DRY_RUN_ELIGIBLE' or e['id'] in ledger or not e['t']<=now<e['target'] or now-e['t']>MAX_AGE:raise ValueError('not eligible')
+              return dict(ledger,**{e['id']:{'status':'RESERVED_NO_RETRY','reserved_ms':now,'event_hash':digest({k:e[k] for k in ('id','t','first','target','price','anchor','first_hash','second_hash')})}})
+          def settle(ledger,key,now,ack=None):
+              """No automatic retry after an uncertain external result. ACK is not phone receipt."""
+              old=ledger[key]
+              if old['status']!='RESERVED_NO_RETRY' or now<old['reserved_ms']:raise ValueError('invalid transition')
+              if ack is None:record=dict(old,status='UNKNOWN_NO_RETRY',settled_ms=now)
+              else:
+                  if not integer(ack.get('message_id')) or ack['message_id']<=0 or not integer(ack.get('telegram_date_ms')) or not old['reserved_ms']-999<=ack['telegram_date_ms']<=now:raise ValueError('invalid ack')
+                  record=dict(old,status='ACK',settled_ms=now,**ack)
+              return dict(ledger,**{key:record})
+          def message(e):
+              stamp=lambda t:datetime.fromtimestamp(t/1000,timezone.utc).strftime('%m-%d %H:%M:%S UTC')
+              return '\n'.join(['\U0001f7e2\u3010V1-PERSIST\uff5c\u4e0a\u6da8\u5ef6\u7eed\u7814\u7a76\u3011','\u7f16\u53f7\uff1a'+e['id'],f"\u53c2\u8003\u4ef7\u683c\uff1a{e['price']} USDT",'\u8bc4\u5206\uff1a+3 \u2192 +3','\u89c2\u5bdf\uff1a'+stamp(e['t']),'\u56fa\u5b9a\u7ec8\u70b9\uff1a'+stamp(e['target']),'\u72ec\u7acb15\u5206\u949f\u7814\u7a76\uff1b\u975e\u6b63\u5f0f\u4ea4\u6613\u6307\u4ee4\u3002'])
+          PERSIST_CANDIDATE
+          cat > test_candidate.py <<'PERSIST_TESTS'
+          import unittest
+          from candidate import *
+          T=START+3600000
+          def row(t,score=3,anchor=T-60000,slot=None,**kw):
+              a=dict(observed_at_ms=t,rule_version=RULE,timestamps_valid=True,anchor_prediction_time_ms=anchor,anchor_target_time_ms=anchor+60*M,slot=t//(5*M) if slot is None else slot,candidate_score=score,candidate_signal='EARLY_UP' if score==3 else 'UNCERTAIN',candidate={'reference_price':1500})
+              a.update(kw);return a
+          A=row(T);B=row(T+5*M);NOW=T+5*M+1000
+          class Test(unittest.TestCase):
+              def event(self):return decisions([A,B],T,NOW,{})[0]
+              def test_pair(self):self.assertEqual(self.event()['status'],'DRY_RUN_ELIGIBLE')
+              def test_target(self):self.assertEqual(self.event()['target'],T+20*M)
+              def test_missing_second(self):self.assertFalse(candidate_events([A],NOW))
+              def test_negative(self):self.assertFalse(candidate_events([A,row(T+5*M,-3)],NOW))
+              def test_no_second_chance(self):self.assertFalse(candidate_events([A,row(T+5*M,0),row(T+10*M),row(T+15*M)],T+16*M))
+              def test_different_anchor(self):self.assertFalse(candidate_events([A,row(T+5*M,anchor=T)],NOW))
+              def test_gap(self):self.assertFalse(candidate_events([A,row(T+10*M)],T+11*M))
+              def test_bad_slot(self):self.assertFalse(candidate_events([A,row(T+5*M,slot=A['slot']+2)],NOW))
+              def test_invalid_timestamp(self):self.assertFalse(candidate_events([A,dict(B,timestamps_valid=False)],NOW))
+              def test_rule(self):self.assertFalse(candidate_events([A,dict(B,rule_version='other')],NOW))
+              def test_price(self):self.assertFalse(candidate_events([A,dict(B,candidate={'reference_price':0})],NOW))
+              def test_future(self):
+                  with self.assertRaises(ValueError):candidate_events([A,B],T)
+              def test_duplicate(self):self.assertEqual(len(candidate_events([A,B,B],NOW)),1)
+              def test_conflict(self):
+                  with self.assertRaises(ValueError):candidate_events([A,B,dict(B,candidate_score=2)],NOW)
+              def test_expired(self):self.assertEqual(decisions([A,B],T,T+11*M,{})[0]['status'],'EXPIRED')
+              def test_preactivation(self):self.assertEqual(decisions([A,B],T+1,NOW,{})[0]['status'],'PREACTIVATION')
+              def test_no_official_score(self):self.assertFalse(self.event()['official_score'])
+              def test_no_send(self):self.assertFalse(self.event()['send_authorized'])
+              def test_reserve(self):self.assertEqual(reserve(self.event(),{},NOW)[self.event()['id']]['status'],'RESERVED_NO_RETRY')
+              def test_dedup(self):
+                  e=self.event();s=reserve(e,{},NOW);self.assertEqual(decisions([A,B],T,NOW,s)[0]['status'],'ALREADY_RESERVED')
+                  with self.assertRaises(ValueError):reserve(e,s,NOW)
+              def test_late_reserve(self):
+                  with self.assertRaises(ValueError):reserve(self.event(),{},T+11*M)
+              def test_unknown(self):
+                  e=self.event();s=settle(reserve(e,{},NOW),e['id'],NOW+1);self.assertEqual(s[e['id']]['status'],'UNKNOWN_NO_RETRY')
+              def test_ack(self):
+                  e=self.event();s=settle(reserve(e,{},NOW),e['id'],NOW+1000,dict(message_id=1,telegram_date_ms=NOW));self.assertEqual(s[e['id']]['status'],'ACK')
+              def test_invalid_ack(self):
+                  e=self.event()
+                  with self.assertRaises(ValueError):settle(reserve(e,{},NOW),e['id'],NOW+1,dict(message_id=0,telegram_date_ms=NOW))
+              def test_message(self):self.assertIn('\u56fa\u5b9a\u7ec8\u70b9',message(self.event()))
+          if __name__=='__main__':unittest.main(verbosity=2)
+          PERSIST_TESTS
+          python3 -m unittest -v test_candidate
+          python3 - <<'PERSIST_RUN'
+          import json, time, collections, subprocess
+          from pathlib import Path
+          from candidate import candidate_events, decisions, START
+          now=time.time_ns()//1000000
+          rows=[json.loads(x) for x in Path('v1_lifecycle_observations.jsonl').read_text().splitlines() if x.strip()]
+          events=candidate_events(rows,now)
+          review=decisions(rows,max(START,now-86400000),now,{})
+          print(json.dumps({'mode':'READ_ONLY_DRY_RUN','official_score':False,'send_authorized':False,'source_commit':subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),'source_blob':subprocess.check_output(['git','hash-object','v1_lifecycle_observations.jsonl'],text=True).strip(),'rows':len(rows),'frozen_candidates':len(events),'historical_shadow_24h':dict(collections.Counter(x['status'] for x in review)),'asof_ms':now},sort_keys=True))
+          PERSIST_RUN
