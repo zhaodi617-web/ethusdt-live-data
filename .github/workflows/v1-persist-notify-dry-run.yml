@@ -105,8 +105,12 @@ jobs:
                   record=dict(old,status='ACK',settled_ms=now,**ack)
               return dict(ledger,**{key:record})
           def message(e):
-              stamp=lambda t:datetime.fromtimestamp(t/1000,timezone.utc).strftime('%m-%d %H:%M:%S UTC')
-              return '\n'.join(['\U0001f7e2\u3010V1-PERSIST\uff5c\u4e0a\u6da8\u5ef6\u7eed\u7814\u7a76\u3011','\u7f16\u53f7\uff1a'+e['id'],f"\u53c2\u8003\u4ef7\u683c\uff1a{e['price']} USDT",'\u8bc4\u5206\uff1a+3 \u2192 +3','\u89c2\u5bdf\uff1a'+stamp(e['t']),'\u56fa\u5b9a\u7ec8\u70b9\uff1a'+stamp(e['target']),'\u72ec\u7acb15\u5206\u949f\u7814\u7a76\uff1b\u975e\u6b63\u5f0f\u4ea4\u6613\u6307\u4ee4\u3002'])
+              from datetime import timedelta
+              stamp=lambda t:datetime.fromtimestamp(t/1000,timezone(timedelta(hours=6,minutes=30))).strftime('%m-%d %H:%M:%S')+' (UTC+06:30)'
+              return '\n'.join(['🟢【V1-PERSIST｜上涨预测】','预测编号：'+str(e['t']),'',
+                  '预测方向：↑ 上涨',f"参考价格：{e['price']} USDT",'模型评分：+3 → +3','预测期限：15分钟',
+                  '预测时间：'+stamp(e['t']),'目标时间：'+stamp(e['target']),'',
+                  '模型特长：识别持续性上涨动量，研究短期上涨延续机会。','独立研究预警，非实盘交易指令。'])
           PERSIST_CANDIDATE
           cat > test_candidate.py <<'PERSIST_TEST_CANDIDATE'
           import unittest
@@ -151,7 +155,10 @@ jobs:
               def test_invalid_ack(self):
                   e=self.event()
                   with self.assertRaises(ValueError):settle(reserve(e,{},NOW),e['id'],NOW+1,dict(message_id=0,telegram_date_ms=NOW))
-              def test_message(self):self.assertIn('\u56fa\u5b9a\u7ec8\u70b9',message(self.event()))
+              def test_message(self):
+                  e=self.event();m=message(e)
+                  for item in ('🟢【V1-PERSIST｜上涨预测】','预测编号：'+str(e['t']),'目标时间：','预测期限：15分钟','UTC+06:30','模型特长：'):
+                      self.assertIn(item,m)
           if __name__=='__main__':unittest.main(verbosity=2)
           PERSIST_TEST_CANDIDATE
           cat > delivery.py <<'PERSIST_DELIVERY'
@@ -374,7 +381,7 @@ jobs:
               result={'HIT':'命中','MISS':'失败','FLAT':'中性'}[r['result']]
               ret=r['direction_return_pct']
               return '\n'.join([f"{icon}【V1-PERSIST｜15分钟核验 {result} {r['result']}】",
-                  '预测编号：'+e['id'],f"原预测消息编号：{ack['message_id']}",'预测方向：上涨 +3 → +3',
+                  '预测编号：'+str(e['t']),f"原预测消息编号：{ack['message_id']}",'预测方向：上涨 +3 → +3',
                   f"参考价：{e['price']} USDT",'预测时间：'+stamp(e['t']),'固定目标：'+stamp(e['target']),
                   '确认收盘：'+stamp(r['endpoint_ms']),f"方向收益：{ret:+.3f}%",f"模拟扣费0.10%后：{ret-.10:+.3f}%",
                   '',f"冻结研究累计：{h}中 / {m}错 / {f}平",f"方向命中率：{rate}",
@@ -442,7 +449,10 @@ jobs:
               def test_misclassified(self):self.assertFalse(validate(self.e,dict(self.r,result='MISS'),self.ack,self.res,960000))
               def test_flat(self):self.assertTrue(validate(self.e,dict(self.r,result='FLAT',direction_return_pct=.05),self.ack,self.res,960000))
               def test_wrong_reservation(self):self.assertFalse(validate(self.e,self.r,self.ack,dict(self.res,event_hash='wrong'),960000))
-              def test_message(self):self.assertIn('75.00%',message(self.e,self.r,Counter(HIT=6,MISS=2,FLAT=4),960000,self.ack))
+              def test_message(self):
+                  m=message(self.e,self.r,Counter(HIT=6,MISS=2,FLAT=4),960000,self.ack)
+                  for item in ('75.00%','预测编号：'+str(self.e['t']),'UTC+06:30','15分钟核验'):
+                      self.assertIn(item,m)
           if __name__=='__main__':
               try:run()
               except Exception as e:
