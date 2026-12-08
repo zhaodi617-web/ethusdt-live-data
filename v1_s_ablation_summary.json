@@ -1,46 +1,46 @@
 {
-  "generated_at_utc": "2026-12-08T11:56:11.183000+00:00",
+  "generated_at_utc": "2026-12-08T12:01:12.172000+00:00",
   "activated_at_utc": "2026-11-17T05:05:56.136000+00:00",
   "version": "v0.0.1_predeclared",
   "variants": {
     "S-A": {
-      "opportunities": 510,
+      "opportunities": 511,
       "signals": 202,
-      "watch": 182,
+      "watch": 183,
       "abstains": 126,
       "hit": 95,
       "miss": 97,
       "flat": 10,
       "pending": 0,
-      "coverage_pct": 39.61,
+      "coverage_pct": 39.53,
       "direction_hit_rate_pct": 49.48
     },
     "S-B": {
-      "opportunities": 510,
+      "opportunities": 511,
       "signals": 195,
       "watch": 0,
-      "abstains": 315,
+      "abstains": 316,
       "hit": 95,
       "miss": 92,
       "flat": 8,
       "pending": 0,
-      "coverage_pct": 38.24,
+      "coverage_pct": 38.16,
       "direction_hit_rate_pct": 50.8
     },
     "S-C": {
-      "opportunities": 510,
+      "opportunities": 511,
       "signals": 121,
       "watch": 98,
-      "abstains": 291,
+      "abstains": 292,
       "hit": 57,
       "miss": 58,
       "flat": 6,
       "pending": 0,
-      "coverage_pct": 23.73,
+      "coverage_pct": 23.68,
       "direction_hit_rate_pct": 49.57
     }
   },
-  "new_predictions": 0,
+  "new_predictions": 3,
   "new_verifications": 0,
   "warning": "Research only. Uses legacy first confirmed 15m close >= 60m target; no fills or net PnL."
 }
