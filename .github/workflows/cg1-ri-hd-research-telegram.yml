@@ -189,7 +189,7 @@ jobs:
                           else:
                               label='上涨' if e['direction']==1 else '下跌'
                               icon='🟢' if e['direction']==1 else '🔴'
-                              message='\n'.join([icon+'【'+e['model']+'｜'+label+'研究预测】','预测编号：'+key,'方向：'+label,'通知参考价：'+format(recent[1],'.2f')+' USDT','预测期限：60分钟（原目标不变）','模型时间：'+fmt(e['t']),'目标时间：'+fmt(e['target']),'全市场买方占比：'+format(e['buy_pct'],'.2f')+'%','1小时位置：'+format(e['position']*100,'.2f')+'%','入场方式：'+('等待5分钟' if e['due']>e['t'] else '首次报价'),'模型特长：'+('反身性上涨／自适应入场' if e['direction']==1 else '重型下跌识别'),'独立研究预警，非实盘交易指令'])
+                              message='\n'.join([icon+'【'+e['model']+'｜'+label+'研究预测】','预测编号：'+key,'方向：'+label,'通知参考价：'+format(recent[1],'.2f')+' USDT','预测期限：60分钟（原目标不变）','模型时间：'+fmt(e['t']),'目标时间：'+fmt(e['target']),'全市场买方占比：'+format(e['buy_pct'],'.2f')+'%','1小时位置：'+format(e['position']*100,'.2f')+'%','入场方式：'+('等待5分钟' if e['due']>e['t'] else '首次报价'),'模型天赋：'+('反身性上涨：极端卖方占优，但价格保持1小时高位，识别资金与价格矛盾形成的上涨机会' if e['direction']==1 else '重型下跌：卖方资金共振、OI非负、价格处于1小时区间中部，识别潜在的较大下跌行情'),'攻击特长：'+('15分钟涨幅≥0.5%立即观察入场，否则等待5分钟；原目标不变' if e['direction']==1 else '中位下跌共振识别；首次报价入场，原60分钟目标不变'),'独立研究预警，非实盘交易指令'])
                               e['notification']=deliver(message)
                           save()
               # A reserved but unacknowledged message is never automatically resent.
@@ -228,7 +228,7 @@ jobs:
               e['verification_notification']={'status':'RESERVED','reserved_ms':now()}
               save()
               vp=r.get('visible_proxy',{})
-              message='\n'.join(['【'+e['model']+'｜60分钟核验 '+r['status']+'】','预测编号：'+key,'目标时间：'+fmt(e['target']),'研究参考净收益：'+(format(r['net_pct'],'+.4f')+'%' if 'net_pct' in r else '缺失'),'发送确认后报价净收益：'+(format(vp['net_pct'],'+.4f')+'%' if 'net_pct' in vp else '缺失或过期'),'累计中/错/平：'+str(counts['HIT'])+'/'+str(counts['MISS'])+'/'+str(counts['FLAT']),'方向命中率：'+(format(rate,'.2f')+'%' if rate is not None else '暂无'),'独立研究统计，扣除0.10%模拟成本，非真实成交'])
+              message='\n'.join(['【'+e['model']+'｜60分钟核验 '+r['status']+'】','预测编号：'+key,'模型天赋：'+('反身性上涨：极端卖方占优，但价格保持1小时高位，识别资金与价格矛盾形成的上涨机会' if e['direction']==1 else '重型下跌：卖方资金共振、OI非负、价格处于1小时区间中部，识别潜在的较大下跌行情'),'目标时间：'+fmt(e['target']),'研究参考净收益：'+(format(r['net_pct'],'+.4f')+'%' if 'net_pct' in r else '缺失'),'发送确认后报价净收益：'+(format(vp['net_pct'],'+.4f')+'%' if 'net_pct' in vp else '缺失或过期'),'累计中/错/平：'+str(counts['HIT'])+'/'+str(counts['MISS'])+'/'+str(counts['FLAT']),'方向命中率：'+(format(rate,'.2f')+'%' if rate is not None else '暂无'),'独立研究统计，扣除0.10%模拟成本，非真实成交'])
               e['verification_notification']=deliver(message)
               save()
           print('Independent research run completed; events:',len(events))
