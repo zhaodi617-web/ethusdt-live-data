@@ -1,0 +1,33 @@
+name: V1-DG Independent Research Telegram
+on:
+  workflow_run:
+    workflows: ["Update OKX ETH Price"]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: v1-dg-independent-research-telegram
+  cancel-in-progress: false
+jobs:
+  notify:
+    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == 'zhaodi617-web/ethusdt-live-data'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Verify admitted runner identity
+        run: |
+          test "$(git hash-object research/v1_dg_notify_v1/runner.py)" = "12e5c8c0fe2573d8679c298a43af74bca31732ba"
+          python3 -m py_compile research/v1_dg_notify_v1/runner.py
+      - name: Independent prediction and fixed-target verification
+        env:
+          MODE: auto
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          timeout --signal=KILL 140s python3 -B research/v1_dg_notify_v1/runner.py
