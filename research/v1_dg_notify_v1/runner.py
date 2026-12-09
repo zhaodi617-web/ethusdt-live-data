@@ -72,7 +72,7 @@ class Store:
         self.url='https://api.github.com/repos/'+PRIVATE+'/contents/'+self.path
     def req(self,method,body=None):
         self.calls+=1
-        if self.calls>MAX_REQUESTS:raise ValueError('request budget')
+        if self.calls>(60 if self.mode=='smoke' else MAX_REQUESTS):raise ValueError('request budget')
         url=self.url+('?ref='+urllib.parse.quote(self.branch,safe='') if method=='GET' else '')
         req=urllib.request.Request(url,data=None if body is None else json.dumps(body,allow_nan=False).encode(),headers={'Authorization':'Bearer '+self.token,'Accept':'application/vnd.github+json','Content-Type':'application/json','User-Agent':'V1-DG'},method=method)
         try:
