@@ -1,0 +1,31 @@
+name: V1-DG full no-send integration
+on:
+  push:
+    branches: ['research/v1-dg-admission-20261209']
+    paths: ['.github/workflows/v1-dg-integration-smoke.yml']
+permissions:
+  contents: read
+jobs:
+  integration:
+    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/research/v1-dg-admission-20261209' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          path: candidate
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+          path: source
+      - name: Full integration without Telegram credentials
+        working-directory: source
+        env:
+          MODE: smoke
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_TOKEN }}
+        run: |
+          python3 -m py_compile ../candidate/research/v1_dg_notify_v1/runner.py
+          timeout --signal=KILL 180s python3 -B ../candidate/research/v1_dg_notify_v1/runner.py
