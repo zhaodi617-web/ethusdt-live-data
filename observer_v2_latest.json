@@ -1,27 +1,30 @@
 {
   "model": "observer_ladder_v2_paper_v0",
   "market": "OKX ETH-USDT-SWAP",
-  "observation_id": "1796940900000",
-  "generated_at_utc": "2026-12-10T22:40:54.284000+00:00",
-  "reference_candle_close_time": 1796941800000,
+  "observation_id": "1796941800000",
+  "generated_at_utc": "2026-12-10T22:45:52.389000+00:00",
+  "reference_candle_close_time": 1796942700000,
   "status": "WATCH",
-  "direction": "UNCERTAIN",
-  "last_confirmed_15m_close": 1462.4,
-  "latest_ticker_price": 1456.01,
+  "direction": "DOWN",
+  "last_confirmed_15m_close": 1449.55,
+  "latest_ticker_price": 1447.33,
   "prior_structure_low": 1456.83,
-  "prior_structure_high": 1474.34,
-  "volume_ratio": 0.3463,
+  "prior_structure_high": 1473.91,
+  "volume_ratio": 3.0326,
   "h1_momentum_3h": -0.002208,
-  "oi_usd_snapshot": "947144251.42764184480268",
-  "funding_rate_snapshot": "0.0000423676571608",
+  "oi_usd_snapshot": "928064269.2476018477118",
+  "funding_rate_snapshot": "0.0000438456630918",
   "paper_entry_at_closed_candle": null,
   "paper_invalidation_level": null,
   "paper_target_1_5R": null,
   "paper_risk_distance_pct": null,
-  "reasons": [],
+  "reasons": [
+    "15m close broke prior 8-bar low",
+    "15m volume >= 1.2x prior average",
+    "independent 1h trend downward"
+  ],
   "counterevidence": [
-    "volume confirmation absent",
-    "no new 15m structure breakout"
+    "structure stop invalid or excessively far (over 1.5%)"
   ],
   "not_used_for_confirmation": [
     "OI delta unavailable without aligned snapshots",
