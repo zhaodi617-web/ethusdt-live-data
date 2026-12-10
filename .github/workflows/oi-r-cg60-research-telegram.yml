@@ -1,0 +1,470 @@
+name: OI-R-CG-60 Independent Research Telegram
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Activate independent forward research once (no test notification)'
+        type: choice
+        required: true
+        default: activate
+        options: [activate]
+  workflow_run:
+    workflows: ["Observer V1 Signal Lifecycle"]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: oi-r-cg60-research-v1
+  cancel-in-progress: false
+jobs:
+  research:
+    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && vars.CG_STORAGE_AUTHORIZED == 'true' && (github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout public observations
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: source-public
+          persist-credentials: false
+      - name: Checkout private source snapshot
+        uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: source-private
+          persist-credentials: false
+      - name: Restore exact V5 source bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p research/oi_r_cg60_smoke
+          cd research/oi_r_cg60_smoke
+          python - <<'PYCODE'
+          import base64, hashlib, io, pathlib, zipfile
+          payload = """
+          UEsDBBQAAAAIAKiSil0cmYdw8QsAAFsfAAANAAAAYWRhcHRlcl92NC5web1Za3PbxhX9rl+xdj4AbEBIcpy0pYxONRJjayKRGplx
+          mqoazBJYkhuDALu7oCh7/N977i5epCg5nT40I5DY532e++DLly8vx2enl/3x6PJXJnMj5oobWeQs4XkqU27ECcvFWiimRZ5qNhEZ
+          LVmyQrGkyA1PjGZvpXlXTsODyUKwKVeCZUXCMzaXhimxKtiySEWmGWdpqfg0ExhdFkaE7LxgeWEXZTwRzCzqrT/fXB4ooY2SiaXm
+          XpoF9iuBObeZlbmRGahacVAssgfGS7MolPwkUgba8ZpKI9Lw4OXLlwdyuSqUYQuuF5mcBuw3XeQBK3TAdDldqSIRGt+NXIqAlaVM
+          D2aqWLIVN7ScVbuv8eomIBeeZFxroetJrlPQ6qYLGas4mf9wFM+UEJ9EnCo+M/H6Vb34w3HAxhcBO3v7KmBzkB+wq4C9G99c/H08
+          wvfTv8U3w7PhxfUkvjx9G7D316dnF6O3u6dnIp0LFa+/q8+F0opcQoABy8ulgPQcU9rw5ergw/Dm/cV4FHmF7Ks+ndDnKV8Zofrr
+          130reO/g/eR0MqQl1SWH2AtVkcC8g4NUzKCx+3ip/d4AmjClyu0NIT3iHMOHh8fx0dER/bv1MANfFYUJ/sDVXAfJQiQfo4kqRW9w
+          wPAn8nVEsvMLHeK7VKSatxeT+PTycvxLfH0znozPxpeRN5OZ8NzUZHhzdTE6vaTZq+tJ5B15PXtYRVKr1VCVuX/rgQgv8PpnXgCj
+          suT0HD13FUH2GSQQR6lEXJRmVRpLZUD04T8gDjEeHX/fc4xZicVFnj24Ax07pcqihmXPGSuungvTxxQR0V+VeoEvMNa5zL1eqE2K
+          g8NUJHAUn96VXPmOoVVEZudjq3uXM+syq1DqmE91kZUGW8gdm+FUKqsdLrVgH3hWiqFShfI951vWQysnIuK95mAie0U0r/vwKi0s
+          sVL3aUefPFlLU6iHluKK0BfR1DMQlbfv0u51SvyzlEqk1ZXfsJvKxy1WGMVzTXZcQ85KqCXGc2HuC/XRQc5ySc69EBkmddil/EmB
+          f03OLyKs20f6TJhkcUjaYkuplxxv22a2coYAWEpjVdxrRwMRKU1A6BEkkPnHyLlMZSDAo1PCTi3UGli7FnZ/H7tWmbBoNy3KPA2s
+          QjkDzkg4/YzNpNLQcDnN4OG0LiRkqwSQidx394Kd10ckK54/+Ik9RObMOzp+9d3r73/445/+zKcJiPbYjORJc9W+vRIos4ytZJ4D
+          VN2yXR1Os2K6Ze+N7cy8z27Ll8FnksWXr1j6lhrBYd/5u9eH59It+6yOxvdbHSZ2SVX8Ptp7gz1l6w67XguRR1aB/pbvNYjq04q9
+          cpP5mmcSMqPd9fUwkOj2zn4n2edBJnNBChAWrAGzPkgM9SqThqa0/1GIFYVdB5fBcWVB9LeJCJLDrOCp9ml1r5mqyJRa5iAzT4S/
+          CQhgn6VUQSWqllRNbshXdL+PAz57TpneoDLvSvb0DDzSrzewFu8RMd4gd19iveCvvv/BG1ShN3TvjuJwITapnEOYfg9uOiWPEPAk
+          cqfKHQT8xhuQnL/0tlyPyKvjkVqChU/CX2MwKGgmmNsnshO5tr4SIFqbJ7zxBvchHB+evXU+FiA+M1p/0qqaIZzAB6WuEhSiEQhF
+          +Nm44TpYq4hoOGEpPm+f4egOR0frzgpuqmEQt2VzxKHR/qaj+kdmuHlWs7ooFSVX9fKujp0sN7V1m4cVpHjrNclfrGEVwrvrEecO
+          SgxhS72wOVTH9rLOymlR7AXVmqwPxxUh63X04dgHjwjJeKa9YB8Fwf7btvySjngT2TPsB2S5VzJWvmADGqxoKAp45sl8Tk8m1jIV
+          cJvos7c+9gZrBduU3uD2DqAxf0VfvjROvAkUebA1ulZDFjlAwPM20DthlhtauQHLRZaJxLTG8Mij7WpwVkf76p1uexOlA5uQy7wU
+          zb48wrmUrHp3t95pltFHAY+OKdOn/DpOFjyfixjBNBG5iY8X3t3urVUm6T+PdOOLjl0VRY0c4wvfUhkQkUHe653U0r0lod7V61Rv
+          V6Tz/4JId93rP5fojCTaGCfJk6drwtg0nglOuaPz4mh26yGXMbFcTnlGC2i4pN22GoIGkGDquNRUED0n9Mbdyt/tWigrOsqYz2sh
+          Y7yrDciIqLTwED+2vqDc0RcZ/67CwG+ZmYhqGH+9DooimM87sIuToh0QjnmSiBVdhDkaqDQvc6kXIn0+4NarrFTqlzfw86fdXKFe
+          RR2A6yuZEMLWW9tb7vvmLzt1V1PgfPaoCCoRiLxLVEfx+fDsgioppA6IhwiFtYy8Qf3tSzdWtfuduEL3Wu82qEOEaSbda+AhScJZ
+          KUIpotqeKxwqVZsKGVh7a6/Ay5eDA1ulskuKWTc2M26i3nuZz1GKS5QQUF7Kpsi+k0VAsChzrh4gk7wPf0TooAw4YDOOehsy1ViM
+          JJUvp3JeStPGPwpVMQxbmjhGapTNAptpdfS/J/46385mIa11tY4tpk7coKU52q203GR7cMfG3JS7yD6fDpvtpt7gsfW0s7t5JPGp
+          c77Si8JYPrdjc4fYhjEkqx1+9hlrVSE5PO7mYZSxNucgG05gdUhGTAGPDSmBDXmWwaR5ds8fNCZt1dKWPYG35DLvHDjlWkQ7p3ZL
+          vh+Hk7N38bvh6flXEnb6+4aNCpYAiElQh7A9YahW4bAPYC+SBdejQFDdIK1NJGUQ0kjK17ZlG7bWQA2Hbna7QyvEfm+rC2IEtYXt
+          WLTFxRbGu+YF3Mn3UFA6EHgRVY0QwpDOglbhXq2ujg1UAaKTVHe22hpNe70qzd5TeVspMHJcA5fZLSc7WEFMBfboxtZWippcwrkU
+          oYK2JrulULfFUd3YZu/ERPV6ZE91etl6CK2waNMsc/xUiLQlyu0VFaBBUN7Z6ej84pxw8edrr5YTbNLvJqguslNc901AgLZ9XI11
+          yADt1b2mo7GjB8TqNx2e6n13bwhVbKi0+19E5tuqneYO2gfvlcRHRd7Gd6fJyErzttYr5PZRPETUOdo2L4zaAtou23seFrlZ25M0
+          /SXf+Eu+8pGABW6i13tTtfeeIegWN91FnTh0dnl6cTU8j0djsDS5+RV+a1fGyIoH1MEM6fHatzVWPUellA0mtQCfqs6aPqLfmFuI
+          kGMhYKdqa+NSq5VmrEqU95p3YFoDp56GXjgDr6w93QbVepRSIJJPLasfeabFHk8ITFRv+R9icxVSjt5s+VQfJvqErW2T+w07bRkr
+          pr8h/6IWrk3xRC0VTJl7iXCPukRUnXCHI1SHumK8Bc+kVApzu/j+9aiR6X7TOmsihxIzfbhAlq0PbRCpeqWWiy0pVNeGjk0ylNp/
+          65m6d0PNDdev3D9ze3TXRJsXESn0Kdmdi5QaYdSZygQnL4Rd2Iq87h+6cMRZKhUwl3qIRgkRdgnfjS3Ov2yTllKfjHcbh1Xw24Pv
+          2zc8Hb2t/HCUvSEVhlOkJia7EXUI2h8a9SsGPLM/nkiNWoRMxDXirDmABf7Ihu65xqKVfDaqtj5up5Dp74DercM7lDgVKYQtd9Eu
+          uDQ3UPcnang9tGH5hAZDIg6KXn6kzrR70VVvfQOm4qL6PWDrqPBeSVR1RmzMI1q/9f4BtZzsCJenqZWrF9i7e8/oOZWzmV2bQAPC
+          bcv5UvRdQ/xx2tP25GCVt/b8uz12UObIc2wZRQIHWDDbYnw+mytRpIZ0u8tz+/aXK687KeB9mZv9q9hwKnjDqtgj4HeNOWxY4nFm
+          +8WuS7WkAgheKGdVy7hDCbn1c2ngdgK4J++rXIysF4mfgclWrWrFQDSzpcOAGtgo0AUsd87KFRXNbFlq060mwk6QcNXkvwte2z+o
+          ONoHvxu8qoqpxa79iFPVIv9nZK1+Kn0MrNXEY1zdOwFYfRHRfU/xZge/HsiamE2mFXNjxHJltjPTgKYetyvtwd1IH9Z5bZNj9Gri
+          vNF4Er8fjiZex+CubNPOwrszNPoFCPChGySEyWdTjlWJQj4jdEjFif3NmH68hrVauNGtvcFoB5YTJML11Vfjs5/i08lkeHU9GZ63
+          BIgNtS3Y0H6A2sHWhp9HP43Gv4zafOzgX1BLAwQUAAAACACokopdbQMQYy0JAABZHAAAHAAAAG9pX3JfY2c2MF9mcmVlemVfZHJh
+          ZnRfdjIucHmdWWtv4kgW/c6vqM18ADJlL7DTWS0dtxaRdAYpgSjQ0WojZBV2QWrbdrF2mYZezX/fWw8/ITympW7jetxX3XvqXPfV
+          1dVkZL1YwwfrptNHAfdIgBFfLgMWURTTJY1p5FG0IoLaaMxRRMUPHn/HyKfrgO9CGgnEYxSwDYWnT+PEboyidSoSRGKKIh6HJGA/
+          qQ/CPFiQoGXMQ0TQMhUpLBBxmgg9S9laIOKTtaCx0vXOEsFjBiY1sumQ7NCCIhZtQDH1bTSDRSjkfhpQMClgCxqDqcEOeSSKOMjz
+          BNvACGhUNgbUX4H4xtXVVUNZ4hNBvIAkCU0QC9c8FsWQXhES8Z5NsWTJIiaonhG7NYtW2dxkLRiPwNjGE3LQTcftdDqN1/uX6Wgy
+          hoEmZ1ZseaubjuXHZCmsXrPx++Rl9G81e9O5fmpMnwfD0fhBvt7A69PgX+7L/fB+9DxzHwdy+NP1E0K/oHXM1zyBqPG1dFdpVUeE
+          kfR5QbzvgqqwQsghxu8xTd554DeGk+nMfR7OQJTd7TS+Pg7y186nRuOfuect8O8njZxZnNJ2Qw2h126/geAPXyQ03lC/D8cg1MiS
+          xYlwE0qjYiyRqotXwUKwiITrxN1AQsDmBefBKZWTkVbp8SCgnjil03sn0Yq63Xd37Yk+WgaciFMqhg+9i9ziaexR94BBaUIWATV+
+          qaVrLlwWLkhAoITONOeOeiyBA9U2QcREmvThGat3SHQauDKWhV7f7KgNCxKvqCjeOevnGfqmTJnDsY95RHNjP1zQaPh0qRKstQF0
+          YG7MfyQYeSvz4xpndSbtCGEEfBEu8TwKxezDiCPltLVTUHoTABcWhqmQIYMslvWTQl3tbDQkQQBGI5J4NPJleb12SyehQcZWgoYy
+          uaE6vXeo3QIsYKvFl6WM+5yji3QBXv4DRwfVHi0lOkmblTgDFykYsMuzAS12UD9yEwG9iIg83kqBwqkl7JA1Z6BNC6M/YPkGVkoP
+          F6lAaaQzxAAhEhwRcCeQYpdkw2Mdi4jaWZT0OQLUwjls7MwiDL+LeJgUWILUJA1EK5Hno6KN1ZmWAy//xBRgN8rTDNYL7GPxq0Ei
+          zBmW29pqA1tWzxXgTyVEPxNjlDbHk5k7GM5Gr4PZ/V0z3yzQbU0AXBV+fXBP2vPLfSYNoLMQJw+og24d5FtCPmr4uCdnNH4dPI7u
+          3MkLTM/us7WFwI1dhyXpoVQjS/JDea/dsggFdGoTZG3L6mHrb+29ra9ddzxxp6OH8eDRbP4FjXy4xFTG+uk6gB8A2urWfCdxGNAE
+          EtfjEVzFEC2oAzAwlQuESshArhZGUpZnCh+KzFfC/puSmICeSKZORDeQbjKFfZ3bTN7V5aKSuaRlt3RxK0kYrckOMMEvpZI5Ebkq
+          91cn3lcSJDRfJ0shEZDDIdm2lLTWto2g9tBWhkzub+eLExJSWPq2rS6QyvKtjmNkzutpHTLIaJCA0Xe6cwISLnyCtv1tqWDagFXR
+          rmXckeL+4mTOqb1vnXnJOjXS7c/bBkQV/GWnAoaaUJXtNfgoTd7a+UVx6wC6RH51qGzYrePPJXDmNufrqqPlO05b5a0UFh+3yoC1
+          tirDksKoYuSoTQUI5YOtrV2/FPHW1lgHP6q3YDsvnHIYwcaS/XvFM5yMvz6OABDGD+508u1leN8siclASUpRCAFOWZyVw9yVvMlM
+          ZwyuJZdUYrmndzJyn0bTqVQLEDKdDR5Lir3VQcXeqhTKTC8MGuwvwUt9Wz2It06vk2+vT34p6dnzTK6vRn0/pA+9I77VQ3PrdDI7
+          KnJh/MBVkMEcrovB+4ZlGut8IQuUiq/MUGHVl9watrx/bMC5HwfP7vTbM9wk0yncSGebUg/TYHw3upN3x7fn84RoqpRQIQLaAniP
+          dxjRLRMF93kGkkItHgHJoBLS1TUISA8kAqA5hHYIyhW6K2A/sB9WAWKz5Q5wnAN5AeoPrY/UpeH6heqWhQGrkIJUsKBJkwuXDPgV
+          C4BWgUFrohsjxVjolnqpWg69S8CgkapwDoPsYFELWhwqQVLebUAlsSKGbaUlz7etft9+6RRwY3xXru/Tj/81NbNt9ptZFj6/jKCu
+          /1ArVzFPEqfb6Vy3pIC/KllWt3JEJRG/j2ZNabPa9iVvaihcQkjJL2Zvrdq0fG1i1FSz8lCbffUTNyGIpXcra53MBE8YUBhqZr9k
+          s380GqDKdSO4NlzXcZquGxIWuW5Tx8C0ipLr5tf3R21oDB028fQ9qpuDGWx5kCw822/LkSFJygzP5N+3dSuhwbI0oa5XGLKFCu3T
+          Z/22cV67LT2O9ePXJ+AwWHcle5u5MxmZ5dYTzn/YvV7bCPQcQJcDS8wPwEQlG9ud3/7xW7ti94qrfXijGSzXD08/CtLodLFEgzq3
+          LWWH7lUkaGkf8Zs2fq7gLUdulQPcTHpq0qtOerjCVZ3iDe/1OHKgbeu0rLglj8r1oEaYL+3S56Itkycei3sgaYEOGYSgjavA094X
+          BuXpZp82/JMCS5FTIcMHCXtFwTqmbrHtEg0mh7qg5SCRr6iRRMU13dlJJRvHlETLHGpBVDKtN9dPbVB8nPlXLPgR82jlKhJ/uQFq
+          m9OTKg8w/IoeFqkGw910L1dT71IcRbDLjuYtSUVnyJIEOgeXs5M6ufM2B3kfU56KYP3x7ky5FWc4zjlMnikHzrHbvsCaNJJb/5w1
+          +6p7kEIXKIdzCc6NRIGcXUjUDBAlS1T4ebnL3uqkWq/msnfE5SOs8IDPxN9IHnIafvZNqNNZY4jV615oSfZRxTUdzxmmGBOKOwpX
+          HnBRqerC9qeLLIF+5ieN+Z8piDKndDpK61EoUZzzLGUHIl/hq+doA74ZB2R9Upe6kU0MbyClZTLvM/EDChY8jXwS7y7TcKM0nLon
+          c16sbkzNiY/oUawdyBGGv3bn7+23jGTOsWKZ7c+lTSpNDm6qMMT5EWBey17glD2K/IDsijVV2nw4H7OG2lWfdw7RwQXxnaPZaElc
+          qmyRDF9/SACSb1gVBjlz/Ab/YkOzjleA+uSDP+7rK46Uvgxc4Mhepls1uvmBL17dF++oL95lvrDsi59bfPE7BzFMmE1wcYFimYmn
+          K0H+t8R5+abIedfudE8mXN6GyB6nBTixkEm/A0LU+D9QSwMEFAAAAAgAqJKKXWz9Cr2QCgAAfB0AABYAAABvaV9yX2NnNjBfbGVk
+          Z2VyX3YzLnB5tVltc9s2Ev7uX4FTPpBsaTVp5/rBDptTZMblVC+uJKfJeTwcmIQk1iShgJAsXaf//XYBvoCSrLh3U/mDKWKxu1g8
+          2H0W6nQ64/k8TXJGpr8OEslIyuIFE4TmMcl49EhiliYbJnakkBSGMxotQbpLRpzkTD5x8Ui4IChDCpbHTHTPbgtGKJFiXUgWE8Ei
+          lqwkoTFdyVJzAoIrlM5luiN0HScouVo/pElEZcJzEqVo/IHNuWDgwyrluwyku2eTdU4kK2TIk1CE0eLH16F2Odz80F3tyBy94RFN
+          yZyuU3me5L+zSKnEWUX3rNPpnCXZigtJlrRYpsmDS34veO6S4ksKfvxwNhc8IzGVNEppUbCClOK0iJNI6uGI55JtJcyuRss3Gc0p
+          eKOlMiqX1XhSzJMc9OuRxvu5YOw/LIwFnctw830lvoBog0tMyhT+D13y83gS/Hs8gufep3Di9/3gZhYOetcumd70+sEIHj6+cck4
+          cEn/+vuzj/5kGoxHnsWTc3GOls51nM43P1hnZzGbk4jmPIeAp/bWuTgj8BFMrkWuwtGN19mqsLfgA7gTPrJd4c3EWvm0ooJKLgrP
+          tlz4u7Acl9A05U9hTnPvA00L5igLcbKAoKP6SnUZ8m6xpN//80fbdKHL8ojHzHac7pJty6laj0wy+EKzlalK7lYMvkNgAU9S4Wr7
+          02sln68zJpLoqHRObBB35ymn0tFoLHcGhs/O1J6TgQqVDgoqDEOUCEO7YOncXcG2uhRQtVFgLYOHnwRsc2n4a0oRQRM4Gh9puma+
+          EFzYFtuuAPIJeF/LgcNf1olgseXUatFqtxHxmse2SPzglSDuAhxzAL6tfEV/+Fp6b167ScFTNROOzYal3ojnzNnX0hWwl3OwwsWu
+          1jjhTwdybMuiNUTOupn0roc98juHWNM0zGAjvd96g/01HJlS7PJoKXjO14X34XZwYkoRCUgktmVZ/Ynfm/lk1ns/8EnwgYzGM+J/
+          CqazKcmYpPYjmfmfZuRmEgx7k8/kF/+zu9GvUHIEVpzL2soJZRChXBa2JMFo5l/7k5ZGgNJqLUNEdFu3W6tmmwRyXMT2xgFSEQzE
+          tdpmRFKxYPJwoIkJpOF1caiwzNJ77wHNSRbSWiGc0+jR/F7rxWQfJrFS4BJYttiFWdHM029WcKoYgYCBbraFE9ESwRemhGAFpGCl
+          8mXxBtBCMYrMkB+E2W1HFfMRyw/XY+yULd1Gh+NcAoAajD0lkKIV0OTWNk4yfrCWPAJyIGfc2VZz6Cy3kMI82o5rWxD+Qo2Vmde5
+          bys7egaC0dSfzMh4QoLr0Xji4zrGCsPkY29w60+J/c5951iuDX44zoFCyDcHOqf+wO/PyIZ8mIyHWtdvP/ug+9F7pxRBgp0zGS3h
+          5NvO3ev7f3ibY7mpZAIYa5nIHcmSAupZtCyD96+9glelSggjumSE8sDD9/51MCLBcOhfBQAFYzcAY+2o7RKWxq03B9r64+EwmBlK
+          2DZiQDje04L56hG25eK0jsl4MHjf6/9iOZcqEPVqIBHqnC+NBQnvuaB/o4Ou80YZdqnCLtthb3Tp8oTMwhYObqggDAoowcTcuMEi
+          LmLtycbliRst3Jw/GT69gsLzhLVQLhlWkzUwoIhnAHuTUCnugRLzNZhlNUkryZlrqMNjiZIFpPSIWQWZJwJolzptdX1TPFAlGcLR
+          SzC6EhxWT/F8Lplg3f3aCETBNuu5OmVbVZc3Xf5QMLFhsbvpNubUSh2kmTi/EXrrmVJvPRA7huMk39AUMhsm3aIOhYEXcEyxg023
+          gCgzxSjQErIKMFqO1T4XodJXiz1wnp6y+/ENhA5QXBgm6zXzpI3Mo0Ha6SDtVJC2UNrTFEo7RGlrrL+JUM1+utGS5gsWvlmGq0ge
+          JSCVk+PgmHfR4q97V2+h6Rx80TgKa+eP+VusuAyT7IGmiB+njv62uy7oQ8peHHNgwMZ6XpFxDn1GXTf08cDOY0OTFBUTKImwT2Wv
+          comnUiTA/IGfojkBU8FSIhs0c+9ua24jxsbYGsRmFQlNTc2xbQu3JorvawOLloFooQ2Y2N/T3wy9RP0rEixybK4EdGIUc4BO9Ng5
+          QdIrNDMWggFNpHgQUujt9Ag6BVuPYauKQxMXzFZAMJG7o7ALjYNzFEQ4elFmv7v7lkTOnmC+l9GtDdNbOQJntctgqQK7FIYZEtqN
+          tjga1Go8T2t20CsvpdlDTMn2omlCdIcHkkap5V65HO7WM4zNdC4XlcDCFKh2wyhLG+8Pa2NdlEY2jgu9mXVxVxs14HTvWtHi+Nji
+          /s9a5dIr2yS2cS6lAYkX0Rvga4VM8oWuZljppLO/U5XMIZcxBu+shl9Z9563rPa1EvhfiVDNB0025JaMSLpLt9k6iICuEwe2XpEb
+          IKIYFsgnySKB/qSuBZfkQdXFdV4AkBGXyby6gsBKUdrvfnUBndubK2S1ZeWf+rOak3vWr7e9SW80C0b+ldWQAtIbXRlCwIqvPlsd
+          zRQO7JUB/cPS/B967ol/M+h9Dvvj0YdB0J9BHy6tC/lnayacoFA+S1bwfEELbDAWa48ZtpRBY3yoq/OsrnKh2l/P6sNqAwxReHtj
+          dU7ZAWApv6tcj0RIZSP51lMDF7XS8e0sHH8Ix5Mrf2K1sZ2qNPN0Ln/auy9pZg/Qmyu/HyBd359esFoQr2JsYF3uwmj6ofPx9tpy
+          FyMU0ggpJ4tRAF84Xa2mpX9/2xWR19b2QqXJoDUaj/y2i88dIXVwqsbVaHzcqvy5Zffp6l7T1XbdyiVn/6x95cS58tvqampf0/FE
+          vZds1E2UalOxBS3J9h657XQ6PcmzJII6fZ7xQp5zrONqWpcE+Tmc0sUSiMkcbxgjgb0iogfCIAhdS36uC3rcxds/A2jtyxpl9HlS
+          sc8bT+VWcSqpqvKH5EbcWVWwLGjDSjBU2VNdpB3OfXqrpqk9tO6PsSDN9QVbQN5TPekRD46djP8vy/mfboJJK8OVyezy2fX8Jf3B
+          KIRMd/0zpLrqWgOSqGlMobGxh9eVNcTw3mMPYG5553Hq/g4hUfFUqBg5vAXk2eVMvAeoh8t3eNyFLBActjUc93+5sI6BSl2ug1Ng
+          ABttvNyGipPu/lZ8NSF8CcaqKAPI/jLG1K8Fnlp/iH11Dbq33h7qygRXSYaYlb+S6U6g5J2rL7jgodwPEyOQw5Rj5u4/i5gvayqA
+          +SY5C5NcJ5j9m429HTIz3EtR3Ru+D65vx7fT6twcAzzUS9jpiK9zWbunfxpoYbq6tdMPbnlBp/63k+kUkmEEdIdt1e8W0B9k0ABk
+          SQ7uYprDH3DkdzqbVkC9hC52C1LlDaWSanjRrDoxqlLrS0BIvEvVUuDtkWAZTZARgk5kYNXPQfwBIqvKZ9E1XfwbT0EDSj2orymt
+          e5NwfOV8nLzGaLZBb4Bzqqh8WXMd81ZpwQ+0omnTpNj29tvh+Rvnu++GzjfDA5pemvyHh7NsWJQ+Bta9Sk+lI82o3sRqtJz8k1fK
+          fdXdB0BiTMXO2q/wGEhPI9NuQHiwNVrwriKz0DJYw2A6DUbX4c0k6Psn0tMLkkG1HsgBxq01ftPLq56q16Xb7Txx4iwZHEhPdZ7N
+          IeqUlFmj8ly/c87+C1BLAwQUAAAACACokopdjtpFms4EAADYCQAACAAAAHNtb2tlLnB5bVZNb9w2EL3vr2Ddg6SGq9hBkcM6OhiN
+          2wRp7KAJAhSGQXCpkZY1RaokJXsT5L93SEryul7DWIia7+GbNzo5ObnWsBZ7oYASC7xeG632xHXmDkry1oAjV9dfiANdUyIUlx0l
+          XHg5cg/EWOKEsVCu3ut+8MRp3rud8Y50g/OEq+BwT7ZAxA7EHdTEoNa99LuDUMJCDdpLrly5ujLEmcEKIF524Dzveke4BdTvLWAW
+          Hp1wF1IYuCL9sFVScC+Njgbl6uTkZCW73lgMb9ueWwf0H2f0qrGmIz33OyW3ZNL4hMck4DXvPVg2/jrLWulTQ5g1944SbWzHlfwG
+          4fGedS4ZGsksE+3rU9ZYgG/Aassbz8ZXs5+Pq9Wniy/vPlffMyOzTSaM1K3izr008uVyYOhnJ503dl+GdFVGM9G+Qv3O1KDcS9Gi
+          z/BbSwsiFIxnZrYO7Bjrd4vdeIZm4xlTsoF4scfUfqxWNTTLjeXWGE/vYE+FMuKu2KwI/u2w/AobkaSZhXEdO4pB3l1evM2K0vka
+          r7SsQWCaeThb2edFtA59q5YOJh/BI439uMFgt1O0qC4bbKyPVhtiuXRAvnI1wKW1xuYZdL3fz+DIXqD1FAX8YHU0SyUpRKYLKeOt
+          NRJUTcXgTdNUV0bDVBjG4nqf+30P+UPZgs+jZlEQ6WIWUnvSILwfKMPn6L04lpXUI4KifgbaLCUHSrZyq6C6yR+oLSaXdnYZ8kjJ
+          hbghvzBSDzcxmds3VZLdHrZn9riZ6r5JUl91/CGfLQ9Tnw2edOt5OrNaiDO7qSp/O8Ek0EGepo32Nk5/ursqDcPUV6zd+ioKJhD8
+          TK7fU+J3oMlvf7yanr6enRPgIrCAANn7UD0K5qlGc/zdKrNdB/gQYbpeQUBvGX2aaoHtnEuYrQlM5+0RcZilWT4eyFNFYWQOoTiq
+          akLRiJ7j8EDNuMdCswWsCnQ+quKn6uwYMHi3le1gBjfhEWueTH01qpvT2/D/f9/pLs0S3WDiRimc90WFeixwUWifpYfyqe8TS2PX
+          qlPEpwLk2nDhHHGk13zwO2OlR4UR0v0GendONhOhnqNeMLjntj5wVk44coPy1UKKeayJGkVbRU9pgPJhQxuppds9AQZ2ML19E0Gz
+          ed7CqI2RWgzmMHL2BMLfIzMi0/2FTMSur/78m33+eP3hErkJZ0YK3CcsLqds8zuuFsRA2GFsqvsb1Mv7x9qOSe+xSeCOSGIyhGQx
+          /dD6TXyiWSorvkmPgTkjzhlvIb5PCDg7REAkygnpUel27ZcYyOZxD7BAMNEDxsFoyFzp9OL16S8fabbb9wYHyeMVKtYiRrJNuqmb
+          kKYf0Otj3pGyMOSgPbr4HvdGBHURxyk+m2LaQ+HQFj9oBqPEdS0OPC9vHn0jZjRuNrwd/LqYJ+BgC5Gw+UtkPFIPlgfaMX3YloOW
+          SPIK6hbseeS7Rlo0PdzzCGHsBKLW7skcugz7DBHFmObYIFZVGWMdl5qxLDFTX82fA+WFbYcOvyQ+hZPNi/O+5DUiY3qdZ+t1ipdR
+          C/8OuG/r6osd4KhiIphnmrzqyxgtaLsJ8qiMVmH/lvWAHzZ5otXwFZLzMsUs6HxMnouCgnaDRUdOSFkl7DnsFcMV6GI4ypVCFtZc
+          J3FRrP4DUEsDBBQAAAAIAKiSil1GNhBMGwcAAPkUAAASAAAAdGVzdF9hZGFwdGVyX3Y0LnB5tVhtb+M2Ev6+v0LoF0kbRVmn2wJ1
+          IOByG9/W6MYpEm+LO59BUBItcyOJKkn5pUH+e2dESZFlJ/F274wgkodDzjOvnDHPCiG1pVlWLHjKPKvMudZMac9SZVhIETGlPOuL
+          Erln6aVkNOZ58mYhRWYVVC9THlrcnPErfDULNKaFZpKs3jdrb99EKVXKumWZ0GwK5zuNIB+/faCKucM3FnxitrAU058LR7F0URPx
+          g199nRVBAxZ24ulUbq+4ZJEWcuu4FxWbFEIHCMhpdvk5zVi9GlLJgpbvzJYVKj/h2jYMtLtKa2LYJYY1UQeDd+/eXpsvuVgbHn1S
+          U2ik+YpqLvJg8KRIa1hflrkzs1GwZ/O8epyeIjx8CeFfRnlue0pLp0Xuzr1oyaL7YCpL5kVg6lIyIkpdlLqiua9JilKRs/6pT1/p
+          V0gojML07G56OR1dFH4BZ+Xaz+5jLsEbhb+WXDOi2UY7Ec1FziOaOg/2ikkFZrGHv41u78Y3E89+spU9HCBIyjNlDx8eH90T+7+5
+          7V4A+hohcMcxaOL3qKcREEvFZOXuAOPL7lIZ2DOtyP9gG5oVEEQ8X9GU42GRyDLjggz+jcEdHFb+ZFYqALOFu6yUxQmTPalFqZaw
+          Q0ieoLeM077VC+HX+Bk3bIJPiNOkWINt4KU0C2M6bAK0ToHtPnN4gHlXQhw82EpTXYJb7A+Xk6vxFTidfP4VtNG22aU9O2YRj1ls
+          t8fAKpUJa1lOfr65Hf8Hfc5WwJlHDNxsZyK6t4eo2ONjWwk0o/JKrPO6GLTZHKWM5mXhuB1OpUkVNETSiPWrR53SG7+QDGPU6By7
+          F3Vab/cWjAUVhI1GUE6zvwxTrpYOdXdY/kVTVfNsW57Q7eGDovdHyWqYPFb/U5QToUd/lJBddDaYz5oEms/akNJuQwbZ9twLj+Pr
+          6VAjiAk8U7o9WoW/bc8dnh4WKmmaspREouAAqSvzKLNSKTmTQXuz+f80FOfcvZBMlakOZvMLJqWQCt7aExEBJvO6IwU/Wm6H9aH+
+          mkKNaI7xaVGwPHbWe8o0H7aJWKGtUfWAKmhRhbShEd7sB8rTtk0H+LR6c0ymBYDNgzcV1Cb0wLrbY7m3yL3xIdUlKrBt3zb+F8Hz
+          imReduuD8ZyJQYPam813vGrWFLQELHaMYVxvVvnaw6Dox5q5meFhEBzqCJ6PqMM+3w2zsZpAFXYOJ1cPDNRGnpSiVEShJ3pgkC2S
+          FOS6Q0m5YtZtmWuesRFawqnKm5UzvRby3kI6VHL7BQPW6HEboRp7nvrCib1KjOvZ1zcffiGfJ79Mbn6fkMkNuR1Nb/9tHzK4Ue/Q
+          Wd2Kv4DL0XHh4MnNlNyNJlO7ZwG2KaDT2lP95ZTvdEU/Np3Syzn+dx20liJPyFMf0ce55nrZNfQtukk5v9G0NF5yhweu0PO9W9FX
+          OS3UUuj+9ZMLoniS1xavr6t9PZ4MFfOo9YS5WQMwPrkbf5xcfrLdvoKLsuoB8IJVT/p9lZT6cg4aZU4Ge1JUQSOoEXXyHUy6V5Os
+          df1J8D32x3HQBaGbgMA1ry5CNeknJPVRHhESe9Eg2RcYCkidcn01uv2bURSaGJg7TkuZdnu5pdaFGp6d9drFM1qNC+43xtaghxma
+          Zr0lVWd4dJLVZ53Z0GJLarvdjtuuDvw6mHv52IsOUcoIS3LEeLFXklswypgLB8e0h+nhO/rdcPD4TEu/u/H/1d0v+AZTCQQYerAb
+          D6tTMLHCkPh5dHkF+JWOoV77EJciZg5+l7zAy12sVYBXKcG35gRzZk+XZzrxbp3GM2bv5vDnPcDcCUZ6gQl7NxECfVX1YgABxII4
+          sDO2c94RcvCIlOeMqCU9/+FH2LSEmwVmet8QnLDrLH/JNjFPcHiHXDMD/UTIrBqSvmWm787QcW+CXgUwLLZqUo26tZMGDJQxjylo
+          rCIB3hyefg+zBtytUEuzQhHjezNTeA8vWMucGDfmFig0EtBZRrov9fQaJhyqKY4sl2mKDwGdGeG5ZrKaQZY0TxgpGKRJrslgaQ/9
+          8/PHx2MQ6AZB8rzaCCCDKExBJIyCipSKhikzanZsgshovKIwXsVkwSjGO87Tdp3Bz+n3A9RfWxVCE56FNKXVeOa/e//T+6N1aJ2e
+          iMrjngiwZHuJeWBHgC/QKDFAlVt5E0UmgVbezLhhbvGFJSyOcZYzi0G7YIl6MakWk93FBGbYSkQ312JkBJm7rJgZs2acne/WuCpu
+          9m/XTjMFikGftDMD710/YB26wN/BolKLxeK185JgVr+b/H81Wk+gPMwRxcdzcj2+uxtPPpKbW3I3vfw06qNJMUmgMwKBL7QPu4B2
+          GzcQ9Ak1vRp9GOMPNn0J0PuENLrHyHvtYNFoKo7TVJ+ev702ut6MD6kK/iUE7wRCgsAmBH+AIcQetvUICc6KyVAorrfBufvmL1BL
+          AwQUAAAACACokopdZeVLTvwEAABPEQAAGwAAAHRlc3Rfb2lfcl9jZzYwX2xlZGdlcl92My5webVYbXPaOBD+3l/BN9tEcUPa680l
+          4w9MQntMQ8gB6Vwnk9EosgA1tuTKMjT//laW7WDjQF56zIBlSbv77It2V/A4kUp3MsG1ZqlGmsXJnEcMyRTppWIk5GLxbq5k3AmJ
+          JjQiacrSDrdkiiURocyuS44VpotPRzhi4YIpvPpQ7uu+ywk7F/nCDAS5pUTfvJ2RlHkn7zrwCdm8kzJ9nbgpi+bFpPmYV1/HSVBC
+          BErDnaiHc64Y1VI9uN5pvi0hehnINH/6PyQXbkntCxIz5FiEfvoz4po5BZUOekdH3dEB/NoJEvTsIAoscrfijuyGgnIVfOsVIuyC
+          Phihww9opjJWbJHBeFhsORyhauAfHxcbaHD25bhlRzH4ozvK2SH/6ONfHwsaIddBIe+4O6rspxlR53ItChNaFXwayZSVFjKmoBEj
+          IktcryIEM+Y0qNu9904U05kSnYIc1qQK3Xt/wbTrrBwLbOWhYkZyB91YVW+rSbooJ+njJKAuqGHkeRuwU40pESGHUGOb4E3QKT34
+          mZHIWsgA9W6ckEV8xdSDc4ucyaB//t1pcMsD9AEeqSZKN0OKBI/MTtustM/vm7gIqphVboHBwWhLQynmEadbaJpYWpWWPLgpTp2d
+          lIguiVgw3FvihOrgsOfdgmVAX52l1i5XF/3v+Gx8+flieDZznuIOHpbrIv4apv3nuj/pX86Gl4PzpoHDLAFdwF3pfn+hmhYF+jJi
+          GnwjYIkJ1cABDBYnGejDpdgrZONEfOqOaoa46M8G+HxwNpwOx5dNPeYZxDrD4H1633TMmutlZ0PkhHDIge43EmVsoJRUBaC6/IaA
+          TKSM7cff4t85V0BvqDfOesPJ4yEeDafT4eUXPJ7g6ax/MWhqeCdl9BbN9kZenuxuG1IFEW8RShcNoRSlidSYx3ckIoKyYB5JYnIK
+          EY63JR0CiK/ywMExT2Oi6fIVaLZywHFDjISDEpH2imUPdBh8gMqy41yvgpqaKyTvYNeKhaXPw604WPmPMwehh9ocJKMIKmPJRfrV
+          RAs/Wed3i1qMX0dF/fK9hR2tsUOpzBSFA1ZHRP3mfC65lkDDeqR/G0wu+ld4en11NRlMp9spSWbwnWMoVoXTXppj9/nisLfTF5CB
+          64ivZ3j8Gc7l+WDSxAptEY+xXnNaq3dbCM3ZKtO0pYnLRFW2HHkt3aT5TKL0WURtkNivhEM/tQvTc/jbLPyKkjP492o42fYtVSRd
+          Ym4K6GK5t4LuVPsNBf/Zln1SbxgrIjQX7FEZD/V+h/8Ivc+r5xO+e5ZNDI92XyJnND77etJ7TRthKHEfvqYSNz1rRAppOjayVaZe
+          pMOL68wT6gIv5GgWsYUisVG4jhfuKDpiMRO/JwqfhlDZmwWu+9hVQpZ5/37kQVH5Vc6Dg8z1ZWPpiQxisdfkMQS3HvTL/PpHf+5I
+          JLtoe0dtIf8jlcKHKh2mrRECvXkWaafez/w9bDSqFsPzWQmmcSJTDvWfOc22YK2kWEBDlImQVEnu//bfK+KyxdbFwxh8w+fw3tu+
+          ZdBMKYhPm9F3aGnNFtzcVouGy1qqe3eDwHx2pEfLxCdJwkTo7kmLVdZ9vIqhu6D6v8Gf5SMX7mxwYQwMEg/tXD0lvr3head31YjY
+          q7+ZKgbbKUsq6DlcC95DN3mY5fdsiBk+72Bs/i/AOAgcjGPCBcbOSfXXhZlwIbvdmUB7CKAt/A9QSwMEFAAAAAgAqJKKXUE5EyxV
+          BAAANQoAAA0AAAB0ZXN0X3Ntb2tlLnB5rVZdb+I4FH3nV+TNyY7JFLZT7VJFWkQ7XaRCq8LMC4ssk1zA08TO2E5Kt+p/3+uE7xZ1
+          HjYPDb7x/To+Prciy5W23g+jJDXFLNcqBmOohSyfixRoIYW1YGxjrlXm5dwuUzHzRO11j8v6g8nUI2zM1YLed8d/jxqD6OIMn8Y4
+          av1xtnsajQTmXqyBW/C1Upa6bCboNDx8nCHMHhOh/eByV1WoC+lPyEJYQomQ1av5k1BjdRUjmNJ4CfFjNNYFBFWkudLeIzzTkqcF
+          1ie9Kk0osD/jr7O5J49cgM9VzRN0mF7mYc41yE0d9cJUoSmshLFM7SeqgoRPGiMzCyvrExL+UEL6DtkwKbLcYI1PwSfyjyRVWbhy
+          BVWVBXWQE602e3s9UsKTBI0hedvtr/k3Y7QVBnQoeQZRdVpk3wwZF2lt/wtWPMtTCIXEQoVLHKssW0Of4d+5WNlCw1E1jTjlxnhj
+          ZM7IxfE3PAqdqccNrMF3NFgo30A6pyZWGqLm71SJKGy3qcmVjcKz8z9pnCoX+tMAobeaszL6ylMD1KhCx8D4AqIBTYo8FTESqv64
+          d7pPwi69DaWxAkdTrp+vhIbYKv3sBx43ns3ynUt1nsUschT38UvwmeCSXOZaHNi0IAc+ZfRC1AxRLCFh3LLMkM4YQeMyEQnWxqom
+          Sad6UWJFhnggxIbV+HYcfq8HIRWGjFWaYq17MZsDSjAgJ50X0k1T91I5SCakBY0xWbzkcgEsB0RIWtZako4Sr6+HsRfvletCZyqB
+          FIPlhTWsMHyWQl3bXi8uJ09KLmN0nuNVRh4YZ3QHx0Q246n7hs3impL1Yb3Tyu4Yj+tTKpqo6Sd/8n9B0KwwmHpi7m354gHSxZtM
+          g4PUa3HCU6cvpGyRzqSkZeW45uDarZy+BpebzVrgZiUQaoVALdrotcDvB4E1IFCyVskqvPNKeTZLeKcierC9GbbqYsud5TMCuQSL
+          VafVldnj+CpyhhDvEkqm+4X3D7S9/lng3tWE7PuyhTu9KSW97vCqf9UdX7Nv9+TAr7pCzs+ARMQLu1Ra/AsJmb6/Tc3nIhYYuub3
+          iV08tqLkVij5CyErMTWHGw+RSR3mNQ7em543cGy04+K3QXAChluHwNV1rz/q3w3JURKpmBELuUX8ZCJUrSbK1qkkwzs26t8Mu7fH
+          CXJlBMICrGx9lKJWyJMpvrfYySyxknOkuxVywZT4KNFOSys9P0Wfu+HX235v3B/esNHdt4fe9XFWZLVYFKowu+YOVXmvggcuDBj/
+          uxuI11orva4Py9mo/m7UbTOgeqYoHWsZ+hDA3cBot04TonfTZoP+aOQau3tgo3H39k1rODtA5NYctwW7izghUIoEnAZO317KFKQP
+          Eyct08lmqk4Den72zgU+2JsKiXNkydtfLpzDxfk7DtvNW3VHhUqQBW6ao5SggE4pDtSggYLGmPtPgLEoIozh8JeMkc52YjuDX4Ke
+          OZ4+I/sa/wFQSwECFAMUAAAACACokopdHJmHcPELAABbHwAADQAAAAAAAAAAAAAAgAEAAAAAYWRhcHRlcl92NC5weVBLAQIUAxQA
+          AAAIAKiSil1tAxBjLQkAAFkcAAAcAAAAAAAAAAAAAACAARwMAABvaV9yX2NnNjBfZnJlZXplX2RyYWZ0X3YyLnB5UEsBAhQDFAAA
+          AAgAqJKKXWz9Cr2QCgAAfB0AABYAAAAAAAAAAAAAAIABgxUAAG9pX3JfY2c2MF9sZWRnZXJfdjMucHlQSwECFAMUAAAACACokopd
+          jtpFms4EAADYCQAACAAAAAAAAAAAAAAAgAFHIAAAc21va2UucHlQSwECFAMUAAAACACokopdRjYQTBsHAAD5FAAAEgAAAAAAAAAA
+          AAAAgAE7JQAAdGVzdF9hZGFwdGVyX3Y0LnB5UEsBAhQDFAAAAAgAqJKKXWXlS078BAAATxEAABsAAAAAAAAAAAAAAIABhiwAAHRl
+          c3Rfb2lfcl9jZzYwX2xlZGdlcl92My5weVBLAQIUAxQAAAAIAKiSil1BORMsVQQAADUKAAANAAAAAAAAAAAAAACAAbsxAAB0ZXN0
+          X3Ntb2tlLnB5UEsFBgAAAAAHAAcAwwEAADs2AAAAAA==
+          """
+          raw = base64.b64decode(''.join(payload.split()), validate=True)
+          assert hashlib.sha256(raw).hexdigest() == "65b3ebdaa03f6c4c1a940eb73bcfd08b039e9de3c034f7c762e1ab9fe377aae7"
+          expected = ['adapter_v4.py', 'oi_r_cg60_freeze_draft_v2.py', 'oi_r_cg60_ledger_v3.py', 'smoke.py', 'test_adapter_v4.py', 'test_oi_r_cg60_ledger_v3.py', 'test_smoke.py']
+          with zipfile.ZipFile(io.BytesIO(raw)) as z:
+              assert sorted(z.namelist()) == expected
+              for name in expected:
+                  pathlib.Path(name).write_bytes(z.read(name))
+          PYCODE
+      - name: Run integrated research program
+        env:
+          RUN_MODE: ${{ github.event_name == 'workflow_dispatch' && 'activate' || 'auto' }}
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cd research/oi_r_cg60_smoke
+          cat > research_runner.py <<'PYCODE_RESEARCH'
+          import base64, datetime, hashlib, json, math, os, time, urllib.error, urllib.parse, urllib.request, uuid
+          from pathlib import Path
+          from smoke import snapshot, latest
+          from adapter_v4 import normalize
+          from oi_r_cg60_freeze_draft_v2 import settle, M, SPACING, HORIZON, MAX_RECEIPT_LAG
+          VERSION='oi-r-cg60-research-v1'
+          BRANCH='oi-r-cg60-research-v1'
+          REPO='zhaodi617-web/observer-ladder-private-data'
+          PUBLIC='zhaodi617-web/ethusdt-live-data'
+          PATH='research/oi_r_cg60_research_v1/state.json'
+          STEP=5*M
+          API='https://api.github.com/repos/'+REPO
+          ENDPOINT='/contents/'+PATH
+          QUERY='?ref='+BRANCH
+          def now(): return time.time_ns()//1000000
+          def utc(t): return datetime.datetime.fromtimestamp(t/1000,datetime.timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
+          def valid(x): return type(x) in (int,float) and math.isfinite(x) and x>0
+          def ceil(t): return (t+M-1)//M*M
+          def strict_close(t): return (t//M+1)*M
+          def canonical(x): return json.dumps(x,sort_keys=True,ensure_ascii=False,allow_nan=False,separators=(',',':')).encode()
+          def prediction_eligible(t,decision,clock):
+              return t<=decision<=clock and clock-t<=MAX_RECEIPT_LAG
+          def initial(t):
+              return dict(version=VERSION,activation=t,last_slot=t//STEP,last_accepted=None,opportunities=[],events={},simulation_only=True,live_order_allowed=False)
+          def selftest():
+              assert ceil(60001)==120000 and ceil(60000)==60000 and strict_close(60000)==120000
+              assert settle(100,100.07)['status']=='HIT' and not settle(100,100.07)['net_positive']
+              assert prediction_eligible(1000,2000,301000) and not prediction_eligible(1000,2000,301001)
+              assert not prediction_eligible(1000,3000,2000)
+              assert initial(300001)['last_slot']==1
+              assert SPACING==66*M and HORIZON==60*M
+          class Store:
+              def __init__(self,token): self.token=token; self.sha=None
+              def req(self,method,url,data=None,missing=False):
+                  request=urllib.request.Request(API+url,data=None if data is None else canonical(data),
+                      headers={'Authorization':'Bearer '+self.token,'Accept':'application/vnd.github+json','Content-Type':'application/json','X-GitHub-Api-Version':'2022-11-28','User-Agent':VERSION},method=method)
+                  try:
+                      with urllib.request.urlopen(request,timeout=12) as r: return json.load(r)
+                  except urllib.error.HTTPError as e:
+                      if missing and e.code==404:return None
+                      raise RuntimeError('private storage request failed: '+str(e.code)) from None
+                  except Exception:raise RuntimeError('private storage request failed') from None
+              def load(self):
+                  ref=self.req('GET','/git/ref/heads/'+BRANCH,missing=True)
+                  if ref is None:return None
+                  obj=self.req('GET',ENDPOINT+QUERY)
+                  state=json.loads(base64.b64decode(obj['content']))
+                  if state.get('version')!=VERSION or state.get('simulation_only') is not True or state.get('live_order_allowed') is not False:raise ValueError('ledger identity')
+                  self.sha=obj['sha']
+                  return state
+              def activate(self):
+                  if self.load() is not None:raise ValueError('already activated; no reset')
+                  base=self.req('GET','/git/ref/heads/main')['object']['sha']
+                  obj=self.req('POST','/git/refs',{'ref':'refs/heads/'+BRANCH,'sha':base})
+                  if obj['ref']!='refs/heads/'+BRANCH or obj['object']['sha']!=base:raise ValueError('activation branch mismatch')
+                  s=initial(now());self.save(s);return s
+              def save(self,state):
+                  raw=canonical(state)+b'\n'
+                  if len(raw)>850000:raise ValueError('ledger size safety stop; archive review needed')
+                  args=dict(message='Record isolated OI-R-CG-60 research state',branch=BRANCH,content=base64.b64encode(raw).decode())
+                  if self.sha is not None:args['sha']=self.sha
+                  obj=self.req('PUT',ENDPOINT,args)
+                  check=self.req('GET',ENDPOINT+QUERY)
+                  if check['sha']!=obj['content']['sha'] or base64.b64decode(check['content'])!=raw:raise ValueError('durability check failed')
+                  self.sha=check['sha']
+          def send(text,bot,chat):
+              attempt=now()
+              result=dict(status='UNKNOWN_NO_RETRY',attempt_ms=attempt)
+              req=urllib.request.Request('https://api.telegram.org/bot'+bot+'/sendMessage',
+                  data=urllib.parse.urlencode({'chat_id':chat,'text':text}).encode(),method='POST')
+              try:
+                  with urllib.request.urlopen(req,timeout=12) as r: obj=json.load(r)
+                  m=obj.get('result',{})
+                  if obj.get('ok') is True and type(m.get('message_id')) is int and type(m.get('date')) is int:
+                      result.update(status='ACK',message_id=m['message_id'],telegram_date_ms=m['date']*1000,ack_seen_ms=now())
+              except Exception: pass
+              return result
+          def fetch_bars(end):
+              params=urllib.parse.urlencode(dict(instId='ETH-USDT-SWAP',bar='1m',after=str(end),limit='100'))
+              req=urllib.request.Request('https://www.okx.com/api/v5/market/history-candles?'+params,headers={'User-Agent':VERSION,'Accept':'application/json'})
+              with urllib.request.urlopen(req,timeout=10) as response: obj=json.load(response)
+              if obj.get('code')!='0':raise ValueError('OKX rejection')
+              out={}
+              for row in obj['data']:
+                  if len(row)<9 or str(row[8])!='1':continue
+                  t=int(row[0]);o,h,l,c=map(float,row[1:5])
+                  if t%M or t>=end or not all(map(valid,(o,h,l,c))) or not l<=min(o,c)<=max(o,c)<=h:raise ValueError('invalid OKX bar')
+                  val=[h,l,c]
+                  if t in out and out[t]!=val:raise ValueError('conflicting OKX bar')
+                  out[t]=val
+              return out
+          def evaluate(e,bars):
+              t=e['t'];target=e['target'];k=ceil(target)-M;start=ceil(t)-M
+              if k not in bars:return None
+              end=bars[k][2]
+              ref=settle(bars[start][2],end) if start in bars else {'status':'MISSING_PRICE'}
+              visible={'status':'NOT_ACKNOWLEDGED'}
+              ack=e['prediction_delivery']
+              if ack.get('status')=='ACK':
+                  close=strict_close(ack['ack_seen_ms'])
+                  visible={'status':'MISSING_PRICE'}
+                  if close>=ceil(target):visible={'status':'NO_REMAINING_WINDOW'}
+                  elif close-M in bars:visible=settle(bars[close-M][2],end)
+              return dict(reference=ref,visible=visible,target_close_ms=k+M,target_price=end,verified_ms=now())
+          def fmt(x):
+              return (x['status']+' / '+format(x['net_pct'],'+.4f')+'%') if 'net_pct' in x else x['status']
+          def announce(e):
+              return '\n'.join(['🟢【OI-R-CG-60｜上涨反击｜研究预测】','等级：P1研究候选','天赋：下跌力量失效后的上涨反击',
+                  '方向：↑ 上涨','编号：ORC-'+str(e['t']),'原观察：'+utc(e['t']),'固定目标：'+utc(e['target']),
+                  '原始期限：60分钟（不重置）','参考快照价：'+format(e['quote'],'.2f')+' USDT',
+                  'V1：'+str(e['score'])+'｜全市场OI：'+format(e['oi'],'+.3f')+'%','CG2现货失衡：'+format(e['spot']*100,'+.2f')+'%',
+                  '历史研究：9中2错（81.82%，非前瞻成绩）','独立前瞻研究；不是实盘交易指令。'])
+          def result_message(e):
+              z=e['settlement']
+              return '\n'.join(['🟢【OI-R-CG-60｜60分钟核验】','编号：ORC-'+str(e['t']),'原方向：↑ 上涨','原目标：'+utc(e['target']),
+                  '原观察分钟价口径：'+fmt(z['reference']),'通知回执后口径：'+fmt(z['visible']),
+                  '含0.10%模拟成本；方向与盈利分开，非成交收益。'])
+          def process_settlements(state,store,bot,chat):
+              pending=[e for e in state['events'].values() if 'settlement' not in e and now()>=ceil(e['target'])]
+              for e in sorted(pending,key=lambda e:e['target'])[:3]:
+                  try: z=evaluate(e,fetch_bars(ceil(e['target'])))
+                  except Exception:z=None
+                  if z is None:
+                      if now()>e['target']+24*60*M:
+                          e['settlement']={'reference':{'status':'MISSING_PRICE'},'visible':{'status':'MISSING_PRICE'},'verified_ms':now()};store.save(state)
+                      continue
+                  e['settlement']=z;store.save(state)
+              # Resume safely only if verification has never been claimed.
+              for e in sorted(state['events'].values(),key=lambda e:e['target']):
+                  if 'settlement' not in e or 'result_delivery' in e or e['prediction_delivery'].get('status')!='ACK':continue
+                  if now()>e['target']+30*M:
+                      e['result_delivery']={'status':'EXPIRED'};store.save(state);continue
+                  e['result_delivery']={'status':'CLAIMED_NO_RETRY','claim_id':uuid.uuid4().hex,'claim_ms':now()};store.save(state)
+                  if now()>e['target']+30*M:e['result_delivery']['status']='EXPIRED'
+                  else:e['result_delivery'].update(send(result_message(e),bot,chat))
+                  store.save(state)
+          def capture(state,store,bot,chat):
+              root=Path(os.environ['GITHUB_WORKSPACE'])
+              o=snapshot(root/'source-private','oi',now);g=snapshot(root/'source-private','cg2',now);v=snapshot(root/'source-public','v1',now)
+              slots={}
+              for row in v:
+                  x=row[0];t=x.get('observed_at_ms')
+                  if type(t) is not int or type(x.get('slot')) is not int or x['slot']!=t//STEP:continue
+                  if x['slot']>state['last_slot']:slots.setdefault(x['slot'],[]).append(row)
+              if not slots:return
+              end=max(slots)
+              if end-state['last_slot']>600:raise ValueError('source gap exceeds capture budget')
+              for slot in range(state['last_slot']+1,end+1):
+                  rows=slots.get(slot,[]);status='MISSING_V1_SLOT';d=None;e=None
+                  if len(rows)>1:status='AMBIGUOUS_V1_SLOT'
+                  elif len(rows)==1:
+                      row=rows[0];x=row[0];t=x['observed_at_ms']
+                      if t>now():raise ValueError('future V1 timestamp')
+                      if t<state['activation']:status='PRE_ACTIVATION'
+                      elif now()-t>MAX_RECEIPT_LAG:status='LATE_DECISION'
+                      else:
+                          try:d=normalize(row,latest(o,'collected_at_ms',t),latest(g,'observed_at_ms',t),state['activation'],state['last_accepted'],now);status=d['status']
+                          except (ValueError,KeyError,TypeError,AttributeError):status='INVALID_SOURCE'
+                      if status=='CANDIDATE_UP':
+                          q=x.get('candidate',{}).get('reference_price')
+                          if not valid(q):status='INVALID_QUOTE'
+                          elif not prediction_eligible(t,d['decided'],now()):status='LATE_DECISION'
+                          else:
+                              e=dict(t=t,target=d['target'],decision_ms=d['decided'],score=x['candidate_score'],quote=q,oi=d['oi'],spot=d['spot'],evidence=d['evidence'],
+                                  prediction_delivery=dict(status='CLAIMED_NO_RETRY',claim_id=uuid.uuid4().hex,claim_ms=now()))
+                              state['events'][str(t)]=e;state['last_accepted']=t
+                  state['last_slot']=slot
+                  state['opportunities'].append([slot,status])
+                  # Durable claim and cursor precede the external request; never re-send a claim.
+                  if e is not None:
+                      store.save(state)
+                      if not prediction_eligible(e['t'],e['decision_ms'],now()):e['prediction_delivery']['status']='EXPIRED'
+                      else:e['prediction_delivery'].update(send(announce(e),bot,chat))
+                      store.save(state)
+              store.save(state)
+          def main():
+              selftest()
+              assert os.environ['GITHUB_REPOSITORY']==PUBLIC and os.environ['GITHUB_REF']=='refs/heads/main'
+              assert os.environ['GITHUB_RUN_ATTEMPT']=='1'
+              mode=os.environ['RUN_MODE']
+              if mode not in ('activate','auto'):raise ValueError('invalid mode')
+              if mode=='auto':
+                  payload=json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_text());w=payload.get('workflow_run',{})
+                  if os.environ['GITHUB_EVENT_NAME']!='workflow_run' or w.get('conclusion')!='success' or w.get('head_branch')!='main' or w.get('head_repository',{}).get('full_name')!=PUBLIC or w.get('path','').split('@')[0]!='.github/workflows/v1-lifecycle.yml':raise ValueError('trigger scope')
+              elif os.environ['GITHUB_EVENT_NAME']!='workflow_dispatch':raise ValueError('activation must be manual')
+              token=os.environ.pop('PRIVATE_DATA_TOKEN');bot=os.environ.pop('TELEGRAM_BOT_TOKEN');chat=os.environ.pop('TELEGRAM_CHAT_ID')
+              if not all((token,bot,chat)):raise ValueError('credentials absent')
+              store=Store(token)
+              if mode=='activate':
+                  state=store.activate();print('ACTIVATED: independent forward research; no historical notification');return
+              state=store.load()
+              if state is None:print('NOT_ACTIVATED');return
+              capture(state,store,bot,chat)
+              process_settlements(state,store,bot,chat)
+              print(json.dumps({'status':'RESEARCH_CYCLE_COMPLETE','opportunities':len(state['opportunities']),'events':len(state['events']),'simulation_only':True}))
+          if __name__=='__main__':
+              try:main()
+              except Exception as e:raise SystemExit('Fail closed: '+type(e).__name__) from None
+          PYCODE_RESEARCH
+          python3 -m py_compile research_runner.py
+          python3 -B -c 'import research_runner; research_runner.selftest()'
+          if [ "$RUN_MODE" = activate ]; then
+            python3 oi_r_cg60_freeze_draft_v2.py
+            python3 test_oi_r_cg60_ledger_v3.py
+            python3 test_adapter_v4.py
+            python3 test_smoke.py
+          fi
+          python3 -B research_runner.py
