@@ -1,27 +1,28 @@
 {
   "model": "observer_ladder_v2_paper_v0",
   "market": "OKX ETH-USDT-SWAP",
-  "observation_id": "1796900400000",
-  "generated_at_utc": "2026-12-10T11:25:52.896000+00:00",
-  "reference_candle_close_time": 1796901300000,
+  "observation_id": "1796901300000",
+  "generated_at_utc": "2026-12-10T11:30:53.122000+00:00",
+  "reference_candle_close_time": 1796902200000,
   "status": "WATCH",
   "direction": "UNCERTAIN",
   "last_confirmed_15m_close": 1472.2,
-  "latest_ticker_price": 1472.3,
-  "prior_structure_low": 1450.91,
-  "prior_structure_high": 1467.47,
-  "volume_ratio": 2.175,
+  "latest_ticker_price": 1472.2,
+  "prior_structure_low": 1455.21,
+  "prior_structure_high": 1475.12,
+  "volume_ratio": 1.049,
   "h1_momentum_3h": -0.009238,
-  "oi_usd_snapshot": "1007617146.5416023962456",
-  "funding_rate_snapshot": "-0.0000214875768941",
+  "oi_usd_snapshot": "1009767071.3868024117912",
+  "funding_rate_snapshot": "-0.0000211032593013",
   "paper_entry_at_closed_candle": null,
   "paper_invalidation_level": null,
   "paper_target_1_5R": null,
   "paper_risk_distance_pct": null,
-  "reasons": [
-    "15m structure breakout observed, confirmation incomplete"
+  "reasons": [],
+  "counterevidence": [
+    "volume confirmation absent",
+    "no new 15m structure breakout"
   ],
-  "counterevidence": [],
   "not_used_for_confirmation": [
     "OI delta unavailable without aligned snapshots",
     "funding is descriptive, not a trading trigger"
