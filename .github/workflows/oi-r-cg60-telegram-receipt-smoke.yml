@@ -1,0 +1,111 @@
+name: OI-R-CG-60 Telegram Receipt Smoke
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Send exactly one labeled test, or dry run'
+        type: choice
+        required: true
+        default: dry_run
+        options:
+          - dry_run
+          - send_one_test
+permissions:
+  contents: read
+concurrency:
+  group: oi-r-cg60-telegram-receipt-smoke-v1
+  cancel-in-progress: false
+jobs:
+  dry-run:
+    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/main' && inputs.mode == 'dry_run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: echo "DRY_RUN - no credential access, no send, no writes"
+  receipt:
+    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/main' && github.run_attempt == 1 && inputs.mode == 'send_one_test' && vars.CG_STORAGE_AUTHORIZED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Claim once, send labeled test, persist private receipt
+        env:
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          python3 - <<'PY'
+          import base64, json, os, re, time, urllib.request, urllib.parse, uuid
+          repo = 'zhaodi617-web/observer-ladder-private-data'
+          branch = 'oi-r-cg60-telegram-smoke-v1'
+          path = 'research/oi_r_cg60_telegram_smoke_v1/receipt.json'
+          api = 'https://api.github.com/repos/' + repo
+          assert os.environ['GITHUB_REPOSITORY'] == 'zhaodi617-web/ethusdt-live-data'
+          assert os.environ['GITHUB_REF'] == 'refs/heads/main'
+          assert os.environ['GITHUB_RUN_ATTEMPT'] == '1'
+          run_id = os.environ['GITHUB_RUN_ID']
+          assert re.fullmatch(r'[0-9]+',run_id)
+          token = os.environ.pop('PRIVATE_DATA_TOKEN')
+          bot = os.environ.pop('TELEGRAM_BOT_TOKEN')
+          chat = os.environ.pop('TELEGRAM_CHAT_ID')
+          if not all((token,bot,chat)):
+              raise SystemExit('Required credentials absent; no send')
+          def now():
+              return time.time_ns()//1000000
+          def github(method, endpoint, data=None):
+              request = urllib.request.Request(api+endpoint,
+                  data=None if data is None else json.dumps(data).encode(),
+                  headers={'Authorization':'Bearer '+token,'Accept':'application/vnd.github+json',
+                           'X-GitHub-Api-Version':'2022-11-28','Content-Type':'application/json',
+                           'User-Agent':'oi-r-cg60-receipt-smoke'}, method=method)
+              try:
+                  with urllib.request.urlopen(request,timeout=15) as response:
+                      return json.load(response)
+              except Exception:
+                  raise SystemExit('Private GitHub operation failed; no automatic retry') from None
+          def packed(state):
+              return base64.b64encode((json.dumps(state,sort_keys=True)+'\n').encode()).decode()
+          # Fixed branch is the one-time test lock: existing branch is a hard stop.
+          base = github('GET','/git/ref/heads/main')['object']['sha']
+          assert re.fullmatch(r'[0-9a-f]{40}',base)
+          ref = github('POST','/git/refs',{'ref':'refs/heads/'+branch,'sha':base})
+          assert ref['ref']=='refs/heads/'+branch and ref['object']['sha']==base
+          claim = {'version':'oi-r-cg60-telegram-smoke-v1','run_id':run_id,
+                   'claim_id':uuid.uuid4().hex,'claim_ms':now(),'status':'CLAIMED_NO_RETRY',
+                   'test_only':True,'official_score':False,'production_model_write':False}
+          endpoint = '/contents/'+path
+          created = github('PUT',endpoint,{'message':'Claim one isolated Telegram receipt test',
+                     'content':packed(claim),'branch':branch})
+          persisted = github('GET',endpoint+'?ref='+urllib.parse.quote(branch,safe=''))
+          assert persisted['sha']==created['content']['sha']
+          assert json.loads(base64.b64decode(persisted['content']))==claim
+          if now()-claim['claim_ms']>30000:
+              raise SystemExit('Claim too old; no send; no retry')
+          # Exactly one network attempt, explicitly a test and not a market prediction.
+          message = '🟢【OI-R-CG-60｜研究频道接入测试】\n仅测试通知与回执；不是行情预测，不计成绩。\n测试编号：'+run_id
+          result = dict(claim,status='UNKNOWN_NO_RETRY',attempt_ms=now())
+          body = urllib.parse.urlencode({'chat_id':chat,'text':message}).encode()
+          request = urllib.request.Request('https://api.telegram.org/bot'+bot+'/sendMessage',data=body,method='POST')
+          try:
+              with urllib.request.urlopen(request,timeout=15) as response:
+                  obj=json.load(response)
+              m=obj.get('result',{})
+              if obj.get('ok') is True and type(m.get('message_id')) is int and type(m.get('date')) is int:
+                  result.update(status='ACK',message_id=m['message_id'],
+                                telegram_date_ms=m['date']*1000,ack_observed_ms=now())
+          except Exception:
+              pass
+          result['finished_ms']=now()
+          updated=github('PUT',endpoint,{'message':'Persist isolated Telegram test receipt',
+                    'content':packed(result),'sha':persisted['sha'],'branch':branch})
+          verified=github('GET',endpoint+'?ref='+urllib.parse.quote(branch,safe=''))
+          assert verified['sha']==updated['content']['sha']
+          assert json.loads(base64.b64decode(verified['content']))==result
+          print(json.dumps({'status':result['status'],'run_id':run_id,'receipt_persisted':True,
+                            'test_only':True,'official_score':False,'telegram_attempts':1,
+                            'production_model_write':False,'private_branch':branch}))
+          if result['status']!='ACK':
+              raise SystemExit('Delivery ambiguous; no retry')
+          PY
