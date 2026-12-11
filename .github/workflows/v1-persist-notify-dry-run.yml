@@ -441,6 +441,7 @@ jobs:
                   verified=delivery.clock()
                   reserve=dict(version=VERSION,event_id=e['id'],prediction_message_id=ack['message_id'],audit_asof_ms=asof,reserved_ms=verified,status='RESERVED_NO_RETRY')
                   reserve['fast_result_hash' if fast else 'frozen_result_hash']=digest(r)
+                  if fast:reserve['fast_result']=r
                   if not store.create(p+'reservation.json',reserve):raise RuntimeError('verification reservation unconfirmed')
                   t=delivery.clock()
                   out=dict(version=VERSION,event_id=e['id'],reservation_hash=digest(reserve),attempt_ms=t)
