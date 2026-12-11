@@ -382,6 +382,13 @@ jobs:
               if not end<=now<=end+30*60000 or end-60000 not in bars:return None
               ret=100*(bars[end-60000][2]/e['price']-1)
               return dict(id=e['id'],group=GROUP,t=e['t'],target=e['target'],price=e['price'],d=1,h=15,endpoint_ms=end,direction_return_pct=ret,result='HIT' if ret>.05 else 'MISS' if ret<-.05 else 'FLAT')
+          def reconcile_fast(reservation,official):
+              r=reservation.get('fast_result')
+              if r is None:return
+              if digest(r)!=reservation.get('fast_result_hash'):raise ValueError('fast receipt hash mismatch')
+              if not official or official.get('result') not in DONE:return
+              keys=('id','group','t','target','price','d','h','endpoint_ms','result')
+              if any(r.get(k)!=official.get(k) for k in keys) or abs(r['direction_return_pct']-official['direction_return_pct'])>1e-12:raise ValueError('fast/frozen verification mismatch')
           def message(e,r,counts,asof,ack,fast=False,verified=None):
               stamp=lambda t:datetime.fromtimestamp(t/1000,timezone(timedelta(hours=6,minutes=30))).strftime('%m-%d %H:%M:%S')+' (UTC+06:30)'
               h,m,f=(counts[k] for k in DONE);rate=f'{100*h/(h+m):.2f}%' if h+m else '暂无'
@@ -426,7 +433,10 @@ jobs:
               for e in candidate_events(rows,now):
                   if e['first']<a['activation_ms']:continue
                   p=f"events/{e['t']}/"
-                  if (ROOT/'v1_persist_verification_v1'/p/'reservation.json').is_file():continue
+                  prior=load(ROOT/'v1_persist_verification_v1'/p/'reservation.json')
+                  if prior is not None:
+                      reconcile_fast(prior,official.get(e['id']))
+                      continue
                   r=official.get(e['id'])
                   fast=not r or r['result'] not in DONE
                   if fast:r=fast_result(e,fast_bars,now)
@@ -468,6 +478,14 @@ jobs:
               def test_misclassified(self):self.assertFalse(validate(self.e,dict(self.r,result='MISS'),self.ack,self.res,960000))
               def test_flat(self):self.assertTrue(validate(self.e,dict(self.r,result='FLAT',direction_return_pct=.05),self.ack,self.res,960000))
               def test_wrong_reservation(self):self.assertFalse(validate(self.e,self.r,self.ack,dict(self.res,event_hash='wrong'),960000))
+              def test_fast_reconciliation(self):
+                  r=fast_result(self.e,{900000:[102,99,101]},960000)
+                  res=dict(fast_result=r,fast_result_hash=digest(r))
+                  reconcile_fast(res,None);reconcile_fast(res,r)
+                  with self.assertRaises(ValueError):reconcile_fast(res,dict(r,result='MISS'))
+              def test_fast_reconciliation_hash(self):
+                  r=fast_result(self.e,{900000:[102,99,101]},960000)
+                  with self.assertRaises(ValueError):reconcile_fast(dict(fast_result=r,fast_result_hash='wrong'),r)
               def test_fast_pending(self):self.assertIsNone(fast_result(self.e,{900000:[102,99,101]},959999))
               def test_fast_missing(self):self.assertIsNone(fast_result(self.e,{},960000))
               def test_fast_expired(self):self.assertIsNone(fast_result(self.e,{900000:[102,99,101]},960000+30*60000+1))
