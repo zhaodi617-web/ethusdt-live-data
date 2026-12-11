@@ -34,6 +34,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
+      - name: Checkout shared minute cache reader
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: fast-verification-code
+          persist-credentials: false
+          sparse-checkout: research/fast_verify_minutes.py
+          sparse-checkout-cone-mode: false
       - name: Checkout private storage
         uses: actions/checkout@v4
         with:
@@ -258,9 +266,11 @@ jobs:
           if __name__=='__main__':unittest.main(verbosity=2)
           HV_FORWARD_3
           cat > runner.py <<'HV_FORWARD_4'
-          import json, os, time
+          import json, os, time, sys
           from pathlib import Path
           from hv_audit import ingest, close_bars, atomic, summarize, VERSION
+          sys.path.insert(0,str(Path(os.environ['GITHUB_WORKSPACE'])/'fast-verification-code/research'))
+          from fast_verify_minutes import overlay
           root=Path(os.environ['GITHUB_WORKSPACE'])/'private-storage'
           out=root/'research/cg2_hv_v1'
           probe=out/'persistence_probe.json'
@@ -282,7 +292,7 @@ jobs:
               if not probe.exists() or json.loads(probe.read_bytes()).get('protocol')!=VERSION: raise ValueError('verified persistence probe required')
               old=json.loads(state.read_bytes()) if state.exists() else None
               raw=(root/'models/cg_v2/cg_direction_v2_observations.jsonl').read_bytes()
-              bars=close_bars((root/'research/advantage_portfolio_v1/minute_cache.json').read_bytes())
+              bars=overlay(root,close_bars((root/'research/advantage_portfolio_v1/minute_cache.json').read_bytes()))
               # First-seen is local discovery, not notification or commit visibility.
               now=int(time.time()*1000)
               s=ingest(old,raw,bars,now)
