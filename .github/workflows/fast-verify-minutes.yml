@@ -34,7 +34,9 @@ jobs:
           ref: main
           token: ${{ secrets.PRIVATE_DATA_TOKEN }}
           path: private-storage
-          sparse-checkout: research/fast_verify_minutes_v1
+          sparse-checkout: |
+            research/fast_verify_minutes_v1
+            research/advantage_portfolio_v1
       - name: Test and refresh confirmed minutes
         run: |
           set -euo pipefail
