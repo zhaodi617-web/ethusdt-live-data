@@ -1,19 +1,8 @@
 {
   "exchange": "OKX",
   "symbol": "ETH-USDT-SWAP",
-  "collected_at": "2026-12-11T01:55:51.325595+00:00",
+  "collected_at": "2026-12-11T02:00:52.172813+00:00",
   "candles_15m": [
-    {
-      "time": 1796864400000,
-      "open": "1495.45",
-      "high": "1497.42",
-      "low": "1489.36",
-      "close": "1490.01",
-      "volume_contracts": "309017.52",
-      "volume_eth": "30901.752",
-      "volume_usdt": "46148185.33712",
-      "confirmed": true
-    },
     {
       "time": 1796865300000,
       "open": "1490",
@@ -1095,27 +1084,27 @@
     {
       "time": 1796953500000,
       "open": "1453.67",
-      "high": "1456.62",
+      "high": "1457.72",
       "low": "1447.68",
-      "close": "1455.73",
-      "volume_contracts": "296727.48",
-      "volume_eth": "29672.748",
-      "volume_usdt": "43078334.29089",
+      "close": "1456.94",
+      "volume_contracts": "327645.19",
+      "volume_eth": "32764.519",
+      "volume_usdt": "47582378.96675",
+      "confirmed": true
+    },
+    {
+      "time": 1796954400000,
+      "open": "1456.95",
+      "high": "1457.62",
+      "low": "1455.84",
+      "close": "1456.88",
+      "volume_contracts": "8858.28",
+      "volume_eth": "885.828",
+      "volume_usdt": "1290583.28447",
       "confirmed": false
     }
   ],
   "candles_1h": [
-    {
-      "time": 1796594400000,
-      "open": "1439.82",
-      "high": "1440.81",
-      "low": "1419.25",
-      "close": "1425.65",
-      "volume_contracts": "1227669.02",
-      "volume_eth": "122766.902",
-      "volume_usdt": "175599639.24505",
-      "confirmed": true
-    },
     {
       "time": 1796598000000,
       "open": "1425.64",
@@ -2199,10 +2188,21 @@
       "open": "1463.05",
       "high": "1465.49",
       "low": "1447.68",
-      "close": "1455.74",
-      "volume_contracts": "950762.39",
-      "volume_eth": "95076.239",
-      "volume_usdt": "138541277.21448",
+      "close": "1456.94",
+      "volume_contracts": "981678.53",
+      "volume_eth": "98167.853",
+      "volume_usdt": "143045093.33916",
+      "confirmed": true
+    },
+    {
+      "time": 1796954400000,
+      "open": "1456.95",
+      "high": "1457.62",
+      "low": "1455.84",
+      "close": "1456.71",
+      "volume_contracts": "8980.55",
+      "volume_eth": "898.055",
+      "volume_usdt": "1308395.82026",
       "confirmed": false
     }
   ]
