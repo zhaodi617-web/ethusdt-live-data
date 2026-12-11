@@ -9,7 +9,7 @@ on:
         default: smoke
         required: true
   workflow_run:
-    workflows: ["CG-Direction V1 Independent Shadow", "Update OKX ETH Price"]
+    workflows: ["CG-Direction V1 Independent Shadow", "Observer Ladder V3 Shadow Research"]
     types: [completed]
     branches: [main]
   schedule:
@@ -27,7 +27,8 @@ jobs:
       vars.CG_STORAGE_AUTHORIZED == 'true' &&
       (github.event_name != 'workflow_run' ||
       (github.event.workflow_run.conclusion == 'success' &&
-      github.event.workflow_run.head_repository.full_name == github.repository))
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_branch == 'main'))
     runs-on: ubuntu-latest
     timeout-minutes: 8
     steps:
@@ -105,13 +106,32 @@ jobs:
               STATE.write_text(json.dumps(state,ensure_ascii=False,sort_keys=True,indent=2)+'\n')
               git('add',str(STATE.relative_to(ROOT)))
               if not git('status','--porcelain',str(STATE.relative_to(ROOT))).stdout.strip(): return
+              rel=str(STATE.relative_to(ROOT))
+              if git('diff','--cached','--name-only').stdout.splitlines()!=[rel]:
+                  raise RuntimeError('unexpected staged path')
+              base=git('rev-parse','HEAD').stdout.strip()
               git('-c','user.name=observer-ladder-research','-c','user.email=research@users.noreply.github.com','commit','-m','Persist isolated CG1 RI-A HD research state')
-              for attempt in range(4):
+              expected=git('rev-parse','HEAD:'+rel).stdout.strip()
+              for attempt in range(6):
                   try:
+                      git('fetch','origin','main')
+                      remote=git('ls-tree','origin/main','--',rel).stdout.split()
+                      if len(remote)>=3 and remote[2]==expected:
+                          git('reset','--hard','origin/main')
+                          return
+                      if git('diff','--name-only',base,'origin/main','--',rel).stdout.strip():
+                          raise RuntimeError('concurrent CG1 state modification; no overwrite')
+                      git('-c','user.name=observer-ladder-research','-c','user.email=research@users.noreply.github.com','rebase','origin/main')
                       git('push','origin','HEAD:main')
+                      git('fetch','origin','main')
+                      if git('rev-parse','origin/main:'+rel).stdout.strip()!=expected:
+                          raise RuntimeError('CG1 remote readback mismatch')
                       return
                   except subprocess.CalledProcessError:
-                      git('pull','--rebase','origin','main')
+                      print('CG1 storage retry',attempt+1,flush=True)
+                      try:git('rebase','--abort')
+                      except subprocess.CalledProcessError:pass
+                      if attempt<5:time.sleep(1+attempt)
               raise RuntimeError('private state push failed; no unreserved send permitted')
           if STATE.exists():
               state=json.loads(STATE.read_text())
@@ -192,6 +212,8 @@ jobs:
                               message='\n'.join([icon+'【'+e['model']+'｜'+label+'研究预测】','预测编号：'+key,'方向：'+label,'通知参考价：'+format(recent[1],'.2f')+' USDT','预测期限：60分钟（原目标不变）','模型时间：'+fmt(e['t']),'目标时间：'+fmt(e['target']),'全市场买方占比：'+format(e['buy_pct'],'.2f')+'%','1小时位置：'+format(e['position']*100,'.2f')+'%','入场方式：'+('等待5分钟' if e['due']>e['t'] else '首次报价'),'模型天赋：'+('反身性上涨：极端卖方占优，但价格保持1小时高位，识别资金与价格矛盾形成的上涨机会' if e['direction']==1 else '重型下跌：卖方资金共振、OI非负、价格处于1小时区间中部，识别潜在的较大下跌行情'),'攻击特长：'+('15分钟涨幅≥0.5%立即观察入场，否则等待5分钟；原目标不变' if e['direction']==1 else '中位下跌共振识别；首次报价入场，原60分钟目标不变'),'独立研究预警，非实盘交易指令'])
                               e['notification']=deliver(message)
                           save()
+                      else:
+                          print(json.dumps({'status':'WAITING_QUOTE','model':e['model'],'event_id':key,'due_ms':e['due'],'checked_ms':n,'entry_ms':entry[0] if entry else None,'latest_quote_ms':recent[0] if recent else None}),flush=True)
               # A reserved but unacknowledged message is never automatically resent.
               if e['notification']['status']=='RESERVED':
                   e['notification']={'status':'UNKNOWN_NO_RETRY','recorded_at_ms':now()}
