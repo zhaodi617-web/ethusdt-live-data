@@ -9,7 +9,7 @@ jobs:
   smoke:
     if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/fix/p1-audit-refresh-on-okx-20261212'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
         with:
@@ -66,3 +66,54 @@ jobs:
               print(json.dumps({'historical_endpoint_match':t}))
           print('PASS: no private writes, no Telegram, no production scores')
           PY
+      - name: Checkout isolated private persistence probe directory
+        uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: private-probe
+          sparse-checkout: |
+            research/fast_verify_minutes_v1
+            research/advantage_portfolio_v1
+      - name: Verify cache write and readback in separate probe path
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$GITHUB_WORKSPACE/research"
+          python3 - <<'PY'
+          import json,time,os
+          from pathlib import Path
+          from fast_verify_minutes import fetch,load,compact,M
+          root=Path('private-probe')
+          now=time.time_ns()//1000000
+          bars=compact(fetch(now),load(root/'research/advantage_portfolio_v1/minute_cache.json'),now)
+          p=root/'research/fast_verify_minutes_v1/smoke'/ (os.environ['GITHUB_RUN_ID']+'.json')
+          assert not p.exists()
+          p.parent.mkdir(parents=True,exist_ok=True)
+          p.write_text(json.dumps(bars,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n')
+          assert load(p)==bars and len(bars)>0
+          print(json.dumps({'probe_count':len(bars),'latest_close_age_seconds':(now-max(bars)-M)/1000}))
+          PY
+          cd private-probe
+          file="research/fast_verify_minutes_v1/smoke/${GITHUB_RUN_ID}.json"
+          git config user.name "Observer Ladder"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- "$file"
+          test "$(git diff --cached --name-only)" = "$file"
+          base=$(git rev-parse HEAD)
+          git commit -m "Isolated P1 minute cache persistence probe" >/dev/null
+          expected=$(git rev-parse "HEAD:$file")
+          for attempt in 1 2 3; do
+            git fetch origin main --quiet
+            if ! git diff --quiet "$base" origin/main -- "$file"; then exit 1; fi
+            if git rebase origin/main >/dev/null 2>&1 && git push origin HEAD:main >/dev/null 2>&1; then
+              git fetch origin main --quiet
+              test "$(git rev-parse "origin/main:$file")" = "$expected"
+              echo "PASS: isolated persistence and remote blob readback; no production cache or Telegram changes"
+              exit 0
+            fi
+            git rebase --abort >/dev/null 2>&1 || true
+            sleep 2
+          done
+          exit 1
