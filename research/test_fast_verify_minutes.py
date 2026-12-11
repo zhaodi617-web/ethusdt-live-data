@@ -1,6 +1,6 @@
 import unittest, tempfile, json
 from pathlib import Path
-from fast_verify_minutes import M, merge, parse, load, overlay, CACHE
+from fast_verify_minutes import M, merge, parse, load, overlay, compact, CACHE
 def row(t=0, c=101, confirmed='1'):
     return [str(t),'100','102','99',str(c),'0','0','0',confirmed]
 class CacheTest(unittest.TestCase):
@@ -30,4 +30,13 @@ class CacheTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/CACHE; p.parent.mkdir(parents=True); p.write_text(json.dumps({'0':[104,100,103]}))
             with self.assertRaises(ValueError): overlay(d,{0:[102,99,101]})
+    def test_compact_preserves_unarchived(self):
+        self.assertEqual(compact({0:[102,99,101]}, {}, 200*M), {0:[102,99,101]})
+    def test_compact_only_identical_archived(self):
+        old={0:[102,99,101],199*M:[104,100,103]}
+        self.assertEqual(compact(old,old,200*M),{199*M:[104,100,103]})
+    def test_compact_conflict(self):
+        with self.assertRaises(ValueError): compact({0:[102,99,101]},{0:[104,99,103]},200*M)
+    def test_capacity(self):
+        with self.assertRaises(ValueError): compact({i*M:[102,99,101] for i in range(20001)}, {}, 30000*M)
 if __name__=='__main__': unittest.main()
