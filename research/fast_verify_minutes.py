@@ -42,11 +42,20 @@ def fetch(now):
     return bars
 def overlay(root,base):
     return merge(base,load(Path(root)/CACHE))
+def compact(bars,frozen,now):
+    # Retain all unarchived bars. Remove only older bars independently present
+    # with exactly identical values in the frozen archive.
+    merge(frozen,bars)
+    kept={k:v for k,v in bars.items() if k+M>=now-120*M or k not in frozen}
+    if len(kept)>20000: raise ValueError('fast cache capacity; archive catch-up required')
+    return kept
+
 def main():
     import sys
     root=Path(sys.argv[1]); p=root/CACHE; now=time.time_ns()//1000000
-    # Append only. Do not silently evict confirmed endpoints used by consumers.
     bars=merge(load(p),fetch(now))
+    frozen=load(root/'research/advantage_portfolio_v1/minute_cache.json')
+    bars=compact(bars,frozen,now)
     p.parent.mkdir(parents=True,exist_ok=True)
     tmp=p.with_suffix('.tmp')
     tmp.write_text(json.dumps(bars,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n')
