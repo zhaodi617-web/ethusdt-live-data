@@ -1,0 +1,71 @@
+name: CG2-CD-I Research Audit
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '8,23,38,53 * * * *'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/cg2-cd-i-research-audit.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cg2-cd-i-research-audit-v1
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    if: vars.CG_STORAGE_AUTHORIZED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Checkout public history
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Checkout private research
+        uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: private-storage
+
+      - name: Evaluate frozen research only
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Keep private research output out of public Actions logs.
+          if ! node private-storage/research/cg2_cd_i_v1/audit.cjs . private-storage private-storage/research/cg2_cd_i_v1/audit_state.json >"$RUNNER_TEMP/cd-i-audit.log" 2>&1; then
+            echo "Private research evaluator failed"
+            exit 1
+          fi
+          echo "Private research evaluator completed"
+
+      - name: Persist isolated private state
+        working-directory: private-storage
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "Observer Ladder"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- research/cg2_cd_i_v1/audit_state.json
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git commit -m "Record CG2-CD-I research audit" >/dev/null 2>&1
+          for attempt in 1 2 3 4 5; do
+            if git pull --rebase origin main >/dev/null 2>&1 && git push origin HEAD:main >/dev/null 2>&1; then
+              echo "Private research state saved"
+              exit 0
+            fi
+            git rebase --abort >/dev/null 2>&1 || true
+            sleep 3
+          done
+          echo "Private research state persistence failed"
+          exit 1
