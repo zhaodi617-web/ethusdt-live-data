@@ -2,10 +2,6 @@ name: Advantage Portfolio Audit
 
 on:
   workflow_dispatch:
-  workflow_run:
-    workflows: ["Update OKX ETH Price"]
-    types: [completed]
-    branches: [main]
   schedule:
     - cron: '47 * * * *'
 
@@ -18,17 +14,7 @@ concurrency:
 
 jobs:
   audit:
-    if: >-
-      github.repository == 'zhaodi617-web/ethusdt-live-data' &&
-      github.ref == 'refs/heads/main' &&
-      vars.CG_STORAGE_AUTHORIZED == 'true' &&
-      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'workflow_run' &&
-        github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.head_branch == 'main' &&
-        github.event.workflow_run.head_repository.full_name == github.repository &&
-        (github.event.workflow_run.path == '.github/workflows/update-okx.yml' ||
-         github.event.workflow_run.path == '.github/workflows/update-okx.yml@refs/heads/main')))
+    if: vars.CG_STORAGE_AUTHORIZED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 35
 
