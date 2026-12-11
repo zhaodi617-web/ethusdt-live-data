@@ -342,6 +342,7 @@ jobs:
             research/advantage_portfolio_v1
             research/v1_persist_notify_v1
             research/v1_persist_verification_v1
+            research/fast_verify_minutes_v1
       - name: Send independent V1-PERSIST verification notifications
         if: github.event_name == 'workflow_run'
         shell: bash
@@ -353,8 +354,10 @@ jobs:
           set -euo pipefail
           umask 077
           cat > persist_verify.py <<'PERSIST_VERIFY'
-          import json, os, unittest
+          import json, os, unittest, sys
           from pathlib import Path
+          sys.path.insert(0,str(Path.cwd()/'research'))
+          from fast_verify_minutes import load as load_minutes, merge as merge_minutes
           from collections import Counter
           from datetime import datetime, timezone, timedelta
           from candidate import candidate_events, digest, integer, num
@@ -374,7 +377,19 @@ jobs:
               ret=r.get('direction_return_pct');end=r.get('endpoint_ms')
               if not num(ret) or not integer(end) or end!=(e['target']+59999)//60000*60000 or end>now:return False
               return r.get('result')==('HIT' if ret>.05 else 'MISS' if ret<-.05 else 'FLAT')
-          def message(e,r,counts,asof,ack):
+          def fast_result(e,bars,now):
+              end=((e['target']+59999)//60000)*60000
+              if not end<=now<=end+30*60000 or end-60000 not in bars:return None
+              ret=100*(bars[end-60000][2]/e['price']-1)
+              return dict(id=e['id'],group=GROUP,t=e['t'],target=e['target'],price=e['price'],d=1,h=15,endpoint_ms=end,direction_return_pct=ret,result='HIT' if ret>.05 else 'MISS' if ret<-.05 else 'FLAT')
+          def reconcile_fast(reservation,official):
+              r=reservation.get('fast_result')
+              if r is None:return
+              if digest(r)!=reservation.get('fast_result_hash'):raise ValueError('fast receipt hash mismatch')
+              if not official or official.get('result') not in DONE:return
+              keys=('id','group','t','target','price','d','h','endpoint_ms','result')
+              if any(r.get(k)!=official.get(k) for k in keys) or abs(r['direction_return_pct']-official['direction_return_pct'])>1e-12:raise ValueError('fast/frozen verification mismatch')
+          def message(e,r,counts,asof,ack,fast=False,verified=None):
               stamp=lambda t:datetime.fromtimestamp(t/1000,timezone(timedelta(hours=6,minutes=30))).strftime('%m-%d %H:%M:%S')+' (UTC+06:30)'
               h,m,f=(counts[k] for k in DONE);rate=f'{100*h/(h+m):.2f}%' if h+m else '暂无'
               icon={'HIT':'✅','MISS':'❌','FLAT':'⚪'}[r['result']]
@@ -386,7 +401,10 @@ jobs:
                   '确认收盘：'+stamp(r['endpoint_ms']),f"方向收益：{ret:+.3f}%",f"模拟扣费0.10%后：{ret-.10:+.3f}%",
                   '',f"冻结研究累计：{h}中 / {m}错 / {f}平",f"方向命中率：{rate}",
                   f"待核验：{counts['PENDING']}；缺失：{counts['MISSING_ENDPOINT']}",'统计截至：'+stamp(asof),
-                  '累计含通知启用前的前瞻样本，不含历史探索；研究参考价，非实际成交。'])
+                  '累计含通知启用前的前瞻样本，不含历史探索；研究参考价，非实际成交。',
+                  '快速独立核验；累计统计为上次冻结审计快照，未计入本次快速结果。' if fast else '冻结研究账本核验。',
+                  '程序核验：'+stamp(verified) if verified is not None else '',
+                  '核验延迟（至确认收盘后）：'+f"{(verified-r['endpoint_ms'])/60000:.2f}分钟" if verified is not None else ''])
           def run():
               now=delivery.clock()
               a=load(ROOT/'v1_persist_notify_v1/activation.json')
@@ -402,6 +420,9 @@ jobs:
                   if r.get('id') in official:raise ValueError('duplicate frozen result')
                   if r.get('result') not in (*DONE,'PENDING','MISSING_ENDPOINT'):raise ValueError('unknown result')
                   official[r['id']]=r
+              fast_bars=load_minutes(ROOT/'fast_verify_minutes_v1/bars.json')
+              # Reject conflicts with authoritative frozen cache, but never write it.
+              merge_minutes(load_minutes(ROOT/'advantage_portfolio_v1/minute_cache.json'),fast_bars)
               counts=Counter(r['result'] for r in official.values())
               g=summary['groups'][GROUP]
               if any(counts[k]!=g['counts'].get(k,0) for k in (*DONE,'PENDING','MISSING_ENDPOINT')) or len(official)!=g['candidates_total']:raise ValueError('summary mismatch')
@@ -412,22 +433,30 @@ jobs:
               for e in candidate_events(rows,now):
                   if e['first']<a['activation_ms']:continue
                   p=f"events/{e['t']}/"
-                  if (ROOT/'v1_persist_verification_v1'/p/'reservation.json').is_file():continue
+                  prior=load(ROOT/'v1_persist_verification_v1'/p/'reservation.json')
+                  if prior is not None:
+                      reconcile_fast(prior,official.get(e['id']))
+                      continue
                   r=official.get(e['id'])
-                  if not r or r['result'] not in DONE:continue
+                  fast=not r or r['result'] not in DONE
+                  if fast:r=fast_result(e,fast_bars,now)
+                  if not r:continue
                   ack=load(ROOT/'v1_persist_notify_v1'/p/'result.json')
                   res=load(ROOT/'v1_persist_notify_v1'/p/'reservation.json')
                   if ack is None or ack.get('status')!='ACK':continue
-                  if not validate(e,r,ack,res,asof):raise ValueError('prediction/result linkage')
+                  if not validate(e,r,ack,res,now if fast else asof):raise ValueError('prediction/result linkage')
                   if attempted>=2:break
                   attempted+=1
                   if store.read(p+'reservation.json') is not None:continue
-                  reserve=dict(version=VERSION,event_id=e['id'],prediction_message_id=ack['message_id'],frozen_result_hash=digest(r),audit_asof_ms=asof,reserved_ms=delivery.clock(),status='RESERVED_NO_RETRY')
+                  verified=delivery.clock()
+                  reserve=dict(version=VERSION,event_id=e['id'],prediction_message_id=ack['message_id'],audit_asof_ms=asof,reserved_ms=verified,status='RESERVED_NO_RETRY')
+                  reserve['fast_result_hash' if fast else 'frozen_result_hash']=digest(r)
+                  if fast:reserve['fast_result']=r
                   if not store.create(p+'reservation.json',reserve):raise RuntimeError('verification reservation unconfirmed')
                   t=delivery.clock()
                   out=dict(version=VERSION,event_id=e['id'],reservation_hash=digest(reserve),attempt_ms=t)
                   try:
-                      reply=delivery.telegram_send(message(e,r,counts,asof,ack));end=delivery.clock()
+                      reply=delivery.telegram_send(message(e,r,counts,asof,ack,fast,verified));end=delivery.clock()
                       if not integer(reply.get('message_id')) or reply['message_id']<=0 or not integer(reply.get('telegram_date_ms')) or not t-999<=reply['telegram_date_ms']<=end:raise ValueError('verification ACK')
                       out.update(status='ACK',settled_ms=end,**reply)
                   except Exception:out.update(status='UNKNOWN_NO_RETRY',settled_ms=delivery.clock())
@@ -449,6 +478,20 @@ jobs:
               def test_misclassified(self):self.assertFalse(validate(self.e,dict(self.r,result='MISS'),self.ack,self.res,960000))
               def test_flat(self):self.assertTrue(validate(self.e,dict(self.r,result='FLAT',direction_return_pct=.05),self.ack,self.res,960000))
               def test_wrong_reservation(self):self.assertFalse(validate(self.e,self.r,self.ack,dict(self.res,event_hash='wrong'),960000))
+              def test_fast_reconciliation(self):
+                  r=fast_result(self.e,{900000:[102,99,101]},960000)
+                  res=dict(fast_result=r,fast_result_hash=digest(r))
+                  reconcile_fast(res,None);reconcile_fast(res,r)
+                  with self.assertRaises(ValueError):reconcile_fast(res,dict(r,result='MISS'))
+              def test_fast_reconciliation_hash(self):
+                  r=fast_result(self.e,{900000:[102,99,101]},960000)
+                  with self.assertRaises(ValueError):reconcile_fast(dict(fast_result=r,fast_result_hash='wrong'),r)
+              def test_fast_pending(self):self.assertIsNone(fast_result(self.e,{900000:[102,99,101]},959999))
+              def test_fast_missing(self):self.assertIsNone(fast_result(self.e,{},960000))
+              def test_fast_expired(self):self.assertIsNone(fast_result(self.e,{900000:[102,99,101]},960000+30*60000+1))
+              def test_fast_fixed(self):
+                  r=fast_result(self.e,{900000:[102,99,101],960000:[110,99,109]},960000)
+                  self.assertEqual(r['endpoint_ms'],960000);self.assertEqual(r['result'],'HIT');self.assertAlmostEqual(r['direction_return_pct'],1)
               def test_message(self):
                   m=message(self.e,self.r,Counter(HIT=6,MISS=2,FLAT=4),960000,self.ack)
                   for item in ('75.00%','预测编号：'+str(self.e['t']),'UTC+06:30','15分钟核验'):

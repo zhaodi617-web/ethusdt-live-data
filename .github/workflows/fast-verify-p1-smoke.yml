@@ -1,0 +1,119 @@
+name: P1 fast verification isolated smoke
+on:
+  push:
+    branches: [fix/p1-audit-refresh-on-okx-20261212]
+    paths: ['.github/workflows/fast-verify-p1-smoke.yml']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/fix/p1-audit-refresh-on-okx-20261212'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read frozen data without persistent credentials
+        uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          persist-credentials: false
+          path: private-read
+          sparse-checkout: research/advantage_portfolio_v1
+      - name: Run exact branch tests and independent OKX checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$GITHUB_WORKSPACE/research"
+          python3 -m unittest -q research/test_fast_verify_minutes.py
+          python3 - <<'PY'
+          import pathlib, re, tempfile, subprocess, sys, os, json, time
+          from fast_verify_minutes import fetch,load,merge,M
+          root=pathlib.Path.cwd()
+          sets=[
+              ('v1-persist-notify-dry-run.yml',['candidate.py','test_candidate.py','delivery.py','test_delivery.py','persist_verify.py'],['test_candidate','test_delivery','persist_verify.Tests']),
+              ('cg2-hv-forward-audit.yml',['check.py','hv_audit.py','test_check.py','test_integration.py'],['test_check','test_integration'])]
+          for name,files,tests in sets:
+              source=(root/'.github/workflows'/name).read_text()
+              with tempfile.TemporaryDirectory() as d:
+                  for file in files:
+                      pat=r"(?m)^          cat > "+re.escape(file)+r" <<'([A-Z0-9_]+)'\n([\s\S]*?)^          \1$"
+                      m=re.search(pat,source)
+                      if not m:raise ValueError('missing '+file)
+                      lines=m.group(2).splitlines()
+                      if any(line and not line.startswith('          ') for line in lines):raise ValueError('indent')
+                      (pathlib.Path(d)/file).write_text('\n'.join(line[10:] for line in lines)+'\n')
+                  subprocess.run([sys.executable,'-m','unittest','-q',*tests],cwd=d,check=True)
+          old=root/'private-read/research/advantage_portfolio_v1'
+          bars=load(old/'minute_cache.json')
+          rows=[json.loads(s) for s in (old/'results.jsonl').read_text().splitlines() if s.strip()]
+          check=[x for x in rows if x['group']=='V1_PERSIST_UP_15M' and x['result'] in ('HIT','MISS','FLAT')]
+          for x in check:
+              end=((x['target']+M-1)//M)*M
+              ret=100*(bars[end-M][2]/x['price']-1)
+              assert abs(ret-x['direction_return_pct'])<1e-12
+          print(json.dumps({'frozen_rows_recomputed':len(check)}))
+          now=time.time_ns()//1000000
+          fresh=fetch(now)
+          print(json.dumps({'fresh_confirmed_bars':len(fresh),'latest_close_age_seconds':(now-max(fresh)-M)/1000}))
+          for t in (1796961956935,1796987157013):
+              end=((t+15*M+M-1)//M)*M
+              independent=fetch(end)
+              assert end-M in independent and independent[end-M]==bars[end-M]
+              print(json.dumps({'historical_endpoint_match':t}))
+          print('PASS: no private writes, no Telegram, no production scores')
+          PY
+      - name: Checkout isolated private persistence probe directory
+        uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: private-probe
+          sparse-checkout: |
+            research/fast_verify_minutes_v1
+            research/advantage_portfolio_v1
+      - name: Verify cache write and readback in separate probe path
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$GITHUB_WORKSPACE/research"
+          python3 - <<'PY'
+          import json,time,os
+          from pathlib import Path
+          from fast_verify_minutes import fetch,load,compact,M
+          root=Path('private-probe')
+          now=time.time_ns()//1000000
+          bars=compact(fetch(now),load(root/'research/advantage_portfolio_v1/minute_cache.json'),now)
+          p=root/'research/fast_verify_minutes_v1/smoke'/ (os.environ['GITHUB_RUN_ID']+'.json')
+          assert not p.exists()
+          p.parent.mkdir(parents=True,exist_ok=True)
+          p.write_text(json.dumps(bars,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n')
+          assert load(p)==bars and len(bars)>0
+          print(json.dumps({'probe_count':len(bars),'latest_close_age_seconds':(now-max(bars)-M)/1000}))
+          PY
+          cd private-probe
+          file="research/fast_verify_minutes_v1/smoke/${GITHUB_RUN_ID}.json"
+          git config user.name "Observer Ladder"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- "$file"
+          test "$(git diff --cached --name-only)" = "$file"
+          base=$(git rev-parse HEAD)
+          git commit -m "Isolated P1 minute cache persistence probe" >/dev/null
+          expected=$(git rev-parse "HEAD:$file")
+          for attempt in 1 2 3; do
+            git fetch origin main --quiet
+            if ! git diff --quiet "$base" origin/main -- "$file"; then exit 1; fi
+            if git rebase origin/main >/dev/null 2>&1 && git push origin HEAD:main >/dev/null 2>&1; then
+              git fetch origin main --quiet
+              test "$(git rev-parse "origin/main:$file")" = "$expected"
+              echo "PASS: isolated persistence and remote blob readback; no production cache or Telegram changes"
+              exit 0
+            fi
+            git rebase --abort >/dev/null 2>&1 || true
+            sleep 2
+          done
+          exit 1
