@@ -1,0 +1,60 @@
+name: CG1 source synchronization isolated smoke
+on:
+  push:
+    branches: [fix/cg1-notify-source-sync-20261212]
+    paths: ['.github/workflows/cg1-source-sync-smoke.yml']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise exact CG1 code with isolated local Git remote
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import ast,pathlib,re,subprocess,tempfile,json,os
+          source=pathlib.Path('.github/workflows/cg1-ri-hd-research-telegram.yml').read_text()
+          assert 'workflows: ["CG-Direction V1 Independent Shadow", "Observer Ladder V3 Shadow Research"]' in source
+          m=re.search(r"(?m)^          python3 - <<'PY'\n([\s\S]*?)^          PY$",source)
+          assert m
+          code='\n'.join(x[10:] for x in m.group(1).splitlines())
+          tree=ast.parse(code)
+          chosen=[n for n in tree.body if isinstance(n,(ast.Import,ast.ImportFrom,ast.FunctionDef)) and (not isinstance(n,ast.FunctionDef) or n.name in ('now','finite','classify','outcome','eligible','tests','git','save'))]
+          ns={}
+          exec(compile(ast.Module(body=chosen,type_ignores=[]),'cg1-extract','exec'),ns)
+          ns.update(M=60000,H=3600000)
+          ns['tests']()
+          def sh(*args,cwd=None):
+              return subprocess.check_output(args,cwd=cwd,stderr=subprocess.PIPE,text=True).strip()
+          with tempfile.TemporaryDirectory() as td:
+              td=pathlib.Path(td); remote=td/'remote.git'; a=td/'a'; b=td/'b'
+              sh('git','init','--bare','--initial-branch=main',str(remote))
+              sh('git','clone',str(remote),str(a))
+              for k,v in [('user.name','test'),('user.email','test@example.invalid')]:sh('git','config',k,v,cwd=a)
+              rel='research/cg1_ri_hd_notify_v1/state.json'
+              p=a/rel;p.parent.mkdir(parents=True);p.write_text('{}\n')
+              sh('git','add','.','--',cwd=a);sh('git','commit','-m','initial',cwd=a);sh('git','push','origin','main',cwd=a)
+              sh('git','clone',str(remote),str(b))
+              for k,v in [('user.name','test'),('user.email','test@example.invalid')]:sh('git','config',k,v,cwd=b)
+              (b/'unrelated').write_text('other');sh('git','add','unrelated',cwd=b);sh('git','commit','-m','unrelated',cwd=b);sh('git','push','origin','main',cwd=b)
+              ns.update(ROOT=a,STATE=p,state={'reservation':'one'})
+              ns['save']()
+              assert json.loads(sh('git','show','origin/main:'+rel,cwd=a))=={'reservation':'one'}
+              assert (a/'unrelated').exists()
+              ns['save']()
+              sh('git','pull','--ff-only',cwd=b)
+              (b/rel).write_text('{"concurrent":true}\n')
+              sh('git','add',rel,cwd=b);sh('git','commit','-m','conflict',cwd=b);sh('git','push','origin','main',cwd=b)
+              ns['state']={'reservation':'two'}
+              try:ns['save']()
+              except RuntimeError as e:assert 'concurrent CG1 state modification' in str(e)
+              else:raise AssertionError('concurrent state overwritten')
+              assert json.loads(sh('git','show','main:'+rel,cwd=remote))=={'concurrent':True}
+          print('PASS: exact original classifier tests, trigger check, unrelated push rebase, remote readback, no-change, conflict rejection; no private writes or Telegram')
+          PY
