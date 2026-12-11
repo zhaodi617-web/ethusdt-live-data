@@ -2,6 +2,10 @@ name: Advantage Portfolio Audit
 
 on:
   workflow_dispatch:
+  workflow_run:
+    workflows: ["Update OKX ETH Price"]
+    types: [completed]
+    branches: [main]
   schedule:
     - cron: '47 * * * *'
 
@@ -14,7 +18,16 @@ concurrency:
 
 jobs:
   audit:
-    if: vars.CG_STORAGE_AUTHORIZED == 'true'
+    if: >-
+      github.repository == 'zhaodi617-web/ethusdt-live-data' &&
+      github.ref == 'refs/heads/main' &&
+      vars.CG_STORAGE_AUTHORIZED == 'true' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.path == '.github/workflows/update-okx.yml' ||
+         github.event.workflow_run.path == '.github/workflows/update-okx.yml@refs/heads/main')))
     runs-on: ubuntu-latest
     timeout-minutes: 35
 
@@ -25,7 +38,14 @@ jobs:
           ref: main
           persist-credentials: false
 
+      - name: Check stale hourly audit fallback
+        if: github.event_name == 'workflow_run'
+        id: fallback
+        env:
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_TOKEN }}
+        run: python3 research/advantage_audit_fallback.py
       - name: Checkout private research
+        if: github.event_name != 'workflow_run' || steps.fallback.outputs.run == 'true'
         uses: actions/checkout@v4
         with:
           repository: zhaodi617-web/observer-ladder-private-data
@@ -34,10 +54,12 @@ jobs:
           path: private-storage
 
       - name: Run advantage portfolio audit
+        if: github.event_name != 'workflow_run' || steps.fallback.outputs.run == 'true'
         run: |
           python3 private-storage/research/advantage_portfolio_v1/audit.py
 
       - name: Save private results
+        if: github.event_name != 'workflow_run' || steps.fallback.outputs.run == 'true'
         working-directory: private-storage
         shell: bash
         run: |

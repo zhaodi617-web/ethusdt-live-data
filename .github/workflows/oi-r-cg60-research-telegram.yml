@@ -457,7 +457,16 @@ jobs:
               print(json.dumps({'status':'RESEARCH_CYCLE_COMPLETE','opportunities':len(state['opportunities']),'events':len(state['events']),'simulation_only':True}))
           if __name__=='__main__':
               try:main()
-              except Exception as e:raise SystemExit('Fail closed: '+type(e).__name__) from None
+              except Exception as e:
+                  # Never log credential-bearing exception text or source values.
+                  import traceback
+                  frames=traceback.extract_tb(e.__traceback__)
+                  own=[x for x in frames if Path(x.filename).name=='research_runner.py']
+                  site=own[-1] if own else None
+                  safe={'ledger identity','already activated; no reset','activation branch mismatch','ledger size safety stop; archive review needed','durability check failed','OKX rejection','invalid OKX bar','conflicting OKX bar','source gap exceeds capture budget','future V1 timestamp','invalid mode','trigger scope','activation must be manual','credentials absent'}
+                  reason=e.args[0] if type(e) is ValueError and len(e.args)==1 and isinstance(e.args[0],str) and e.args[0] in safe else 'redacted'
+                  print(json.dumps({'status':'FAIL_CLOSED','error_type':type(e).__name__,'stage':site.name if site else 'unknown','line':site.lineno if site else None,'reason':reason}),flush=True)
+                  raise SystemExit(1) from None
           PYCODE_RESEARCH
           python3 -m py_compile research_runner.py
           python3 -B -c 'import research_runner; research_runner.selftest()'

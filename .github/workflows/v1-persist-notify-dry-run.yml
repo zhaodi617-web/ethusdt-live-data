@@ -200,7 +200,15 @@ jobs:
                   status,reply=self.request(path,{'message':'Record V1 PERSIST research notification metadata','branch':'main','content':base64.b64encode(json.dumps(obj,sort_keys=True,allow_nan=False).encode()).decode()})
                   if status!=201:return False
                   if not reply.get('commit',{}).get('sha'):raise RuntimeError('commit receipt missing')
-                  return self.read(path)==obj
+                  # A confirmed create may briefly precede visibility on the read endpoint.
+                  # Retry reads only; never repeat PUT or Telegram transport on ambiguity.
+                  for attempt in range(3):
+                      try: seen=self.read(path)
+                      except (RuntimeError,TimeoutError,OSError): seen=None
+                      if seen==obj:return True
+                      if seen is not None:return False
+                      if attempt<2:time.sleep(0.4*(attempt+1))
+                  return False
           def activate(store,now,run,source):
               if store.read('activation.json') is not None:return 'ALREADY_ACTIVE'
               obj=dict(version=VERSION,activation_ms=now,run_id=run,source_commit=source,research_only=True,live_order_allowed=False)
@@ -265,6 +273,22 @@ jobs:
               def ack(self,m):self.calls+=1;return {'message_id':1,'telegram_date_ms':NOW}
               def run_notify(self,fn=None,now=None):return notify(self.s,[A,B],self.src,self.run,fn or self.ack,now or (lambda:NOW))
               def active(self):return activate(self.s,T,self.run,self.src)
+              def test_store_readback_delayed(self):
+                  from unittest.mock import patch
+                  obj={'run_id':'1'}; st=Store('test'); calls=[]
+                  st.request=lambda p,data=None:(calls.append(data) or (201,{'commit':{'sha':'a'}}))
+                  reads=iter([None,obj]);st.read=lambda p:next(reads)
+                  with patch('delivery.time.sleep'):self.assertTrue(st.create('activation.json',obj))
+                  self.assertEqual(len(calls),1)
+              def test_store_readback_conflict(self):
+                  st=Store('test');st.request=lambda p,data=None:(201,{'commit':{'sha':'a'}})
+                  st.read=lambda p:{'run_id':'other'}
+                  self.assertFalse(st.create('activation.json',{'run_id':'1'}))
+              def test_store_readback_absent(self):
+                  from unittest.mock import patch
+                  st=Store('test');st.request=lambda p,data=None:(201,{'commit':{'sha':'a'}})
+                  st.read=lambda p:None
+                  with patch('delivery.time.sleep'):self.assertFalse(st.create('activation.json',{'run_id':'1'}))
               def test_no_activation(self):self.assertEqual(self.run_notify()['status'],'NOT_ACTIVE');self.assertEqual(self.calls,0)
               def test_smoke(self):self.assertEqual(smoke(self.s,self.run,NOW),'SMOKE_PERSISTED');self.assertEqual(self.run_notify()['sent'],0)
               def test_smoke_repeat(self):smoke(self.s,self.run,NOW);self.assertEqual(smoke(self.s,self.run,NOW+1),'SMOKE_ALREADY_RECORDED')

@@ -1,0 +1,95 @@
+name: P1 reliability isolated smoke
+on:
+  push:
+    branches: [fix/p1-delivery-resilience-20261212]
+    paths: ['.github/workflows/p1-reliability-smoke.yml']
+permissions:
+  contents: read
+jobs:
+  smoke:
+    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/fix/p1-delivery-resilience-20261212'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Read frozen data without persistent credentials
+        uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          persist-credentials: false
+          path: private-read
+          sparse-checkout: research/advantage_portfolio_v1
+      - name: Run exact branch tests and independent OKX checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$GITHUB_WORKSPACE/research"
+          python3 -m unittest -q research/test_fast_verify_minutes.py
+          python3 - <<'PY'
+          import pathlib, re, tempfile, subprocess, sys, os, json, time
+          from fast_verify_minutes import fetch,load,merge,M
+          root=pathlib.Path.cwd()
+          sets=[
+              ('v1-persist-notify-dry-run.yml',['candidate.py','test_candidate.py','delivery.py','test_delivery.py','persist_verify.py'],['test_candidate','test_delivery','persist_verify.Tests']),
+              ('cg2-hv-forward-audit.yml',['check.py','hv_audit.py','test_check.py','test_integration.py'],['test_check','test_integration'])]
+          for name,files,tests in sets:
+              source=(root/'.github/workflows'/name).read_text()
+              with tempfile.TemporaryDirectory() as d:
+                  for file in files:
+                      pat=r"(?m)^          cat > "+re.escape(file)+r" <<'([A-Z0-9_]+)'\n([\s\S]*?)^          \1$"
+                      m=re.search(pat,source)
+                      if not m:raise ValueError('missing '+file)
+                      lines=m.group(2).splitlines()
+                      if any(line and not line.startswith('          ') for line in lines):raise ValueError('indent')
+                      (pathlib.Path(d)/file).write_text('\n'.join(line[10:] for line in lines)+'\n')
+                  subprocess.run([sys.executable,'-m','unittest','-q',*tests],cwd=d,check=True)
+          old=root/'private-read/research/advantage_portfolio_v1'
+          bars=load(old/'minute_cache.json')
+          rows=[json.loads(s) for s in (old/'results.jsonl').read_text().splitlines() if s.strip()]
+          check=[x for x in rows if x['group']=='V1_PERSIST_UP_15M' and x['result'] in ('HIT','MISS','FLAT')]
+          for x in check:
+              end=((x['target']+M-1)//M)*M
+              ret=100*(bars[end-M][2]/x['price']-1)
+              assert abs(ret-x['direction_return_pct'])<1e-12
+          print(json.dumps({'frozen_rows_recomputed':len(check)}))
+          now=time.time_ns()//1000000
+          fresh=fetch(now)
+          print(json.dumps({'fresh_confirmed_bars':len(fresh),'latest_close_age_seconds':(now-max(fresh)-M)/1000}))
+          for t in (1796961956935,1796987157013):
+              end=((t+15*M+M-1)//M)*M
+              independent=fetch(end)
+              assert end-M in independent and independent[end-M]==bars[end-M]
+              print(json.dumps({'historical_endpoint_match':t}))
+          print('PASS: no private writes, no Telegram, no production scores')
+          PY
+      - name: Verify fallback boundary, exact OI-R diagnostics syntax and shell
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PYTHONPATH="$GITHUB_WORKSPACE/research"
+          python3 - <<'PY'
+          import pathlib,re,ast,subprocess,tempfile,sys
+          from advantage_audit_fallback import due,STALE_MS,PROTOCOL
+          now=1800000000000
+          s=dict(protocol=PROTOCOL,research_only=True,asof_ms=now-STALE_MS+1)
+          assert not due(s,now)
+          s['asof_ms']-=1
+          assert due(s,now)
+          for bad in [dict(s,asof_ms=now+1),dict(s,protocol='wrong'),dict(s,research_only=False),dict(s,asof_ms=True),{}]:
+              try:due(bad,now)
+              except ValueError:pass
+              else:raise AssertionError('guard accepted invalid summary')
+          root=pathlib.Path('.github/workflows')
+          src=(root/'oi-r-cg60-research-telegram.yml').read_text()
+          m=re.search(r"(?m)^          cat > research_runner.py <<'([A-Z0-9_]+)'\n([\s\S]*?)^          \1$",src)
+          if not m:raise ValueError('missing OI-R runner')
+          ast.parse('\n'.join(x[10:] for x in m.group(2).splitlines()))
+          hv=(root/'cg2-hv-forward-audit.yml').read_text().split('      - name: Save only independent private research files',1)[1]
+          sh=hv.split('        run: |\n',1)[1]
+          subprocess.run(['bash','-n'],input='\n'.join(x[10:] for x in sh.splitlines()),text=True,check=True)
+          print('PASS: 7 fallback checks, OI-R runner syntax and HV save shell syntax')
+          PY
