@@ -324,17 +324,26 @@ jobs:
           if git diff --cached --name-only | grep -Ev '^research/cg2_hv_v1/(persistence_probe|state|summary)\.json$'; then exit 1; fi
           base=$(git rev-parse HEAD)
           git commit -m 'Update independent CG2-HV research ledger' >/dev/null
-          for attempt in 1 2 3; do
-            git fetch origin main --quiet
-            if ! git diff --quiet "$base" origin/main -- "$dir"; then
-              echo 'Concurrent research directory modification; abort without overwriting.'
-              exit 1
-            fi
-            if git rebase origin/main >/dev/null 2>&1 && git push origin HEAD:main >/dev/null 2>&1; then
-              echo 'PASS: independent private ledger saved.'
-              exit 0
+          for attempt in 1 2 3 4 5 6; do
+            if ! git fetch origin main --quiet; then
+              echo "::warning::HV storage fetch failed, attempt $attempt"
+            else
+              if ! git diff --quiet "$base" origin/main -- "$dir"; then
+                echo 'Concurrent research directory modification; abort without overwriting.'
+                exit 1
+              fi
+              if git rebase origin/main >/dev/null 2>&1; then
+                if git push origin HEAD:main >/dev/null 2>&1; then
+                  echo 'PASS: independent private ledger saved.'
+                  exit 0
+                fi
+                echo "::warning::HV storage push failed, attempt $attempt"
+              else
+                echo "::warning::HV storage rebase failed, attempt $attempt"
+              fi
             fi
             git rebase --abort >/dev/null 2>&1 || true
-            sleep 3
+            sleep $((attempt + RANDOM % 3))
           done
+          echo '::error::HV storage retry budget exhausted; no overwrite'
           exit 1
