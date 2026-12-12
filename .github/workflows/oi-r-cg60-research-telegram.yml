@@ -322,9 +322,23 @@ jobs:
                   args=dict(message='Record isolated OI-R-CG-60 research state',branch=BRANCH,content=base64.b64encode(raw).decode())
                   if self.sha is not None:args['sha']=self.sha
                   obj=self.req('PUT',ENDPOINT,args)
-                  check=self.req('GET',ENDPOINT+QUERY)
-                  if check['sha']!=obj['content']['sha'] or base64.b64decode(check['content'])!=raw:raise ValueError('durability check failed')
-                  self.sha=check['sha']
+                  # Never retry PUT or Telegram. Verify immutable commit and branch visibility.
+                  expected_sha=obj['content']['sha']
+                  commit_sha=obj['commit']['sha']
+                  for delay in (0,1,2,4):
+                      if delay:time.sleep(delay)
+                      try:
+                          check=self.req('GET',ENDPOINT+'?ref='+commit_sha)
+                          live=self.req('GET',ENDPOINT+QUERY)
+                      except RuntimeError:
+                          continue
+                      if check['sha']!=expected_sha or base64.b64decode(check['content'])!=raw:
+                          raise ValueError('durability check failed')
+                      if live['sha']==expected_sha and base64.b64decode(live['content'])==raw:
+                          self.sha=expected_sha
+                          return
+                      if live['sha']!=self.sha:raise ValueError('durability check failed')
+                  raise ValueError('durability check failed')
           def send(text,bot,chat):
               attempt=now()
               result=dict(status='UNKNOWN_NO_RETRY',attempt_ms=attempt)
@@ -470,6 +484,34 @@ jobs:
           PYCODE_RESEARCH
           python3 -m py_compile research_runner.py
           python3 -B -c 'import research_runner; research_runner.selftest()'
+          python3 -B - <<'TEST_STORAGE'
+          import base64
+          import research_runner as r
+          state={'test':1}
+          raw=r.canonical(state)+b'\n'
+          old={'sha':'old','content':base64.b64encode(b'old').decode()}
+          new={'sha':'new','content':base64.b64encode(raw).decode()}
+          conflict={'sha':'other','content':base64.b64encode(b'other').decode()}
+          class Mock(r.Store):
+              def __init__(self,live,exact=new):
+                  self.sha='old';self.live=iter(live);self.exact=exact;self.puts=0
+              def req(self,method,url,data=None,missing=False):
+                  if method=='PUT':
+                      self.puts+=1
+                      assert data['sha']=='old'
+                      return {'content':{'sha':'new'},'commit':{'sha':'commit'}}
+                  if url.endswith('?ref=commit'):return self.exact
+                  assert url==r.ENDPOINT+r.QUERY
+                  return next(self.live)
+          r.time.sleep=lambda _:None
+          a=Mock([old,new]);a.save(state);assert a.sha=='new' and a.puts==1
+          for a in (Mock([old]*4),Mock([conflict]),Mock([new],exact=conflict)):
+              try:a.save(state)
+              except ValueError as e:assert str(e)=='durability check failed'
+              else:raise AssertionError('unsafe storage accepted')
+              assert a.puts==1 and a.sha=='old'
+          print('storage readback tests passed')
+          TEST_STORAGE
           if [ "$RUN_MODE" = activate ]; then
             python3 oi_r_cg60_freeze_draft_v2.py
             python3 test_oi_r_cg60_ledger_v3.py
