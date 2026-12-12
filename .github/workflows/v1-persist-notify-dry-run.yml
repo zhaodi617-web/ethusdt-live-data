@@ -197,8 +197,19 @@ jobs:
                   return json.loads(base64.b64decode(''.join(obj['content'].split()),validate=True))
               def create(self,path,obj):
                   # Create only: no sha, no overwrite; ambiguity is never permission to send.
-                  status,reply=self.request(path,{'message':'Record V1 PERSIST research notification metadata','branch':'main','content':base64.b64encode(json.dumps(obj,sort_keys=True,allow_nan=False).encode()).decode()})
-                  if status!=201:return False
+                  payload={'message':'Record V1 PERSIST research notification metadata','branch':'main','content':base64.b64encode(json.dumps(obj,sort_keys=True,allow_nan=False).encode()).decode()}
+                  # A rejected result create can race unrelated commits on private main.
+                  # Retry ONLY an explicit HTTP rejection, never a transport-ambiguous PUT.
+                  # Result writes are immutable and this loop cannot call Telegram.
+                  for attempt in range(3):
+                      status,reply=self.request(path,payload)
+                      if status==201:break
+                      if not path.endswith('/result.json') or status not in (409,422) or attempt==2:
+                          print(json.dumps({'storage_create_rejected':status,'result_path':path.endswith('/result.json')}))
+                          return False
+                      seen=self.read(path)
+                      if seen is not None:return seen==obj
+                      time.sleep(0.5*(attempt+1))
                   if not reply.get('commit',{}).get('sha'):raise RuntimeError('commit receipt missing')
                   # A confirmed create may briefly precede visibility on the read endpoint.
                   # Retry reads only; never repeat PUT or Telegram transport on ambiguity.
@@ -273,6 +284,32 @@ jobs:
               def ack(self,m):self.calls+=1;return {'message_id':1,'telegram_date_ms':NOW}
               def run_notify(self,fn=None,now=None):return notify(self.s,[A,B],self.src,self.run,fn or self.ack,now or (lambda:NOW))
               def active(self):return activate(self.s,T,self.run,self.src)
+              def test_result_create_rejected_then_saved(self):
+                  from unittest.mock import patch
+                  obj={'status':'ACK','message_id':1}; st=Store('test'); calls=[]
+                  replies=iter([(409,None),(201,{'commit':{'sha':'a'}})])
+                  st.request=lambda p,data=None:(calls.append(data) or next(replies))
+                  reads=iter([None,obj]);st.read=lambda p:next(reads)
+                  with patch('delivery.time.sleep'):self.assertTrue(st.create('events/1/result.json',obj))
+                  self.assertEqual(len(calls),2);self.assertEqual(calls[0],calls[1])
+              def test_result_create_existing_conflict(self):
+                  st=Store('test');calls=[]
+                  st.request=lambda p,data=None:(calls.append(data) or (422,None))
+                  st.read=lambda p:{'status':'ACK','message_id':2}
+                  self.assertFalse(st.create('events/1/result.json',{'status':'ACK','message_id':1}))
+                  self.assertEqual(len(calls),1)
+              def test_result_create_ambiguous_no_retry(self):
+                  st=Store('test');calls=[]
+                  def fail(p,data=None):
+                      calls.append(data);raise TimeoutError('ambiguous')
+                  st.request=fail
+                  with self.assertRaises(TimeoutError):st.create('events/1/result.json',{'status':'ACK'})
+                  self.assertEqual(len(calls),1)
+              def test_reservation_create_rejected_no_retry(self):
+                  st=Store('test');calls=[]
+                  st.request=lambda p,data=None:(calls.append(data) or (409,None))
+                  self.assertFalse(st.create('events/1/reservation.json',{'status':'RESERVED_NO_RETRY'}))
+                  self.assertEqual(len(calls),1)
               def test_store_readback_delayed(self):
                   from unittest.mock import patch
                   obj={'run_id':'1'}; st=Store('test'); calls=[]
