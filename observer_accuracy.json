@@ -1,13 +1,13 @@
 {
   "model": "observer_early_v1",
   "active_rule_version": "1.0_restored_2026_11_24",
-  "verified_directional_samples": 667,
-  "hits": 309,
+  "verified_directional_samples": 668,
+  "hits": 310,
   "misses": 358,
   "flats": 46,
   "abstains": 84,
-  "pending_or_unverified": 2,
-  "hit_rate_pct": 46.33,
+  "pending_or_unverified": 1,
+  "hit_rate_pct": 46.41,
   "history_by_rule_version": {
     "1.0_archived": {
       "hits": 139,
@@ -21,15 +21,15 @@
       "pending": 0
     },
     "1.0_restored_2026_11_24_active": {
-      "hits": 170,
+      "hits": 171,
       "misses": 203,
       "flats": 23,
       "abstains": 38,
-      "directional_samples": 373,
-      "hit_rate_pct": 45.58,
+      "directional_samples": 374,
+      "hit_rate_pct": 45.72,
       "predictions_total": 436,
-      "verified_total": 434,
-      "pending": 2
+      "verified_total": 435,
+      "pending": 1
     },
     "1.1_archived": {
       "hits": 0,
@@ -65,6 +65,6 @@
       "pending": 0
     }
   },
-  "updated_at_ms": 1797037852668,
+  "updated_at_ms": 1797038152698,
   "warning": "Research only; next confirmed 15m close after 60m target. No live fills or net PnL."
 }
