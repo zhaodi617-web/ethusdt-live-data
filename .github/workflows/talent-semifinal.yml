@@ -45,5 +45,24 @@ jobs:
           git add -- research/talent_semifinal_v1/state.json
           git diff --cached --quiet && exit 0
           git commit -m 'Update independent talent semifinal ledger'
-          git pull --rebase origin main
-          git push origin HEAD:main
+          # Other independent workflows also write private main. Retry only
+          # non-destructive fetch/rebase/push; stop on a real ledger conflict.
+          for attempt in 1 2 3 4 5; do
+            if git fetch origin main; then
+              if git merge-base --is-ancestor HEAD origin/main; then
+                echo 'Ledger commit already present on remote'
+                exit 0
+              fi
+              if ! git rebase origin/main; then
+                git rebase --abort
+                echo 'Ledger conflict; refusing to overwrite remote state'
+                exit 1
+              fi
+              if git push origin HEAD:main; then
+                exit 0
+              fi
+            fi
+            if [ "$attempt" -lt 5 ]; then sleep "$((attempt * 2))"; fi
+          done
+          echo 'Private ledger save retries exhausted'
+          exit 1
