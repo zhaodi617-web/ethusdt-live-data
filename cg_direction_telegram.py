@@ -409,6 +409,15 @@ def send_message(message):
             "CG Telegram rejected message"
         )
 
+    # Shared callers may ignore the return value as before. The isolated
+    # CG1 adapter validates these exact API receipt fields before marking ACK.
+    receipt = result.get("result")
+    if not isinstance(receipt, dict):
+        return {}
+    stamp = receipt.get("date")
+    return {"message_id": receipt.get("message_id"),
+            "telegram_date_ms": stamp * 1000 if type(stamp) is int else None}
+
 
 def main():
     now = int(time.time() * 1000)
