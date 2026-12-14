@@ -5,6 +5,7 @@ import copy
 import json
 import subprocess
 import time
+import uuid
 from pathlib import Path
 
 BRANCH = 'cg1-delivery-isolation-v1'
@@ -106,7 +107,8 @@ def run_cycle(store, legacy_ids, collect, send, clock):
         now = clock()
         if not 0 <= now - created <= max_age:
             continue
-        record = {'status': 'CLAIMED', 'claimed_ms': now}
+        # Unique owner avoids two concurrent identical Git commits granting both send permission.
+        record = {'status': 'CLAIMED', 'claimed_ms': now, 'claim_id': uuid.uuid4().hex}
         records[event_id] = record
         store.save(state)  # remote confirmation MUST precede transport
         if not 0 <= clock() - created <= max_age:
@@ -193,6 +195,13 @@ def self_test():
             run_cycle(self.store, [], self.collect, self.send, lambda: next(times))
             self.assertEqual(self.calls, 0)
             self.assertEqual(self.store.state['delivery_records']['prediction:1']['status'], 'EXPIRED')
+        def test_unique_claim_owner(self):
+            self.cycle()
+            first = self.store.state['delivery_records']['prediction:1']['claim_id']
+            self.store = Memory()
+            self.cycle()
+            second = self.store.state['delivery_records']['prediction:1']['claim_id']
+            self.assertNotEqual(first, second)
         def test_real_git_branch_isolation_and_conflict(self):
             with tempfile.TemporaryDirectory() as d, patch('time.sleep'):
                 root = Path(d); bare = root/'bare'; work = root/'work'; second = root/'second'
