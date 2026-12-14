@@ -193,7 +193,10 @@ jobs:
               if e['decision']!='ACCEPT': continue
               n=now()
               if e['notification']['status']=='PENDING':
-                  if n>=e['target'] or n-e['due']>10*M:
+                  if e['model'] in ('CG1-RI-A','CG1-HD'):
+                      e['notification']={'status':'MUTED_BY_POLICY','recorded_at_ms':n}
+                      save()
+                  elif n>=e['target'] or n-e['due']>10*M:
                       e['notification']={'status':'SKIPPED_EXPIRED_OR_LATE','recorded_at_ms':n}
                       save()
                   elif n>=e['due']:
