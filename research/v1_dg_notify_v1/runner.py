@@ -147,7 +147,7 @@ def settle(e,quotes,now):
 def result_message(e):
     s=e['settlement'];ref=s.get('reference');vis=s.get('visible')
     return '\n'.join(['【V1-DG｜60分钟核验｜研究通知】','预测编号：'+e['id'],'目标时间：'+stamp(e['f']['target']),'方向：↓ 下跌','原始模拟净收益：'+(f"{ref['net_pct']:+.3f}% ({ref['result']})" if ref else s['status']),'通知后模拟净收益：'+(f"{vis['net_pct']:+.3f}% ({vis['result']})" if vis else s['visible_status']),'模型特长：下跌延续、强OI与成交量共振、过度下跌防御。','独立研究；固定目标，非成交收益。'])
-def claim(store,rows,now):
+def claim(store,rows,now,muted=False):
     rev,s=store.read()
     if not s:return None
     if now<s['activation']:raise ValueError('clock')
@@ -155,7 +155,7 @@ def claim(store,rows,now):
         t=f['t'];k=str(t//FRESH)
         if k in s['events'] or any(abs(t-e['f']['t'])<COOLDOWN for e in s['events'].values()):continue
         if now+12000>t+FRESH:continue
-        e=dict(id='V1-DG:'+str(t),f=f,claim=uuid.uuid4().hex,delivery='ATTEMPTED',attempt_at=now)
+        e=dict(id='V1-DG:'+str(t),f=f,claim=uuid.uuid4().hex,delivery='MUTED_BY_POLICY' if muted else 'ATTEMPTED',attempt_at=now)
         s['events'][k]=e
         if not store.write(rev,s):return None
         _,got=store.read()
@@ -182,12 +182,12 @@ def send_claim(store,k,e,send,now_fn=clock,result=False):
             if good:n['ack']=ack
         if store.write(rev,s):return 'ACK' if good else 'UNKNOWN'
     return 'NO_RETRY'
-def run_cycle(store,rows,quotes,send,now_fn=clock):
+def run_cycle(store,rows,quotes,send,now_fn=clock,muted=False):
     now=now_fn(); rev,s=store.read()
     if not s:return 'NOT_ACTIVE'
     # Handle fresh prediction before bounded settlement. Reserve before any transport.
-    c=claim(store,rows,now)
-    pred=send_claim(store,*c,send,now_fn) if c else 'NO_SIGNAL'
+    c=claim(store,rows,now,muted=muted)
+    pred=('MUTED_BY_POLICY' if muted else send_claim(store,*c,send,now_fn)) if c else 'NO_SIGNAL'
     rev,s=store.read()
     pending=[(k,e) for k,e in s['events'].items() if 'settlement' not in e and now>=e['f']['target']+10*MIN]
     if pending:
@@ -244,7 +244,7 @@ def main():
     else:
         token=os.environ.pop('TELEGRAM_BOT_TOKEN','');chat=os.environ.pop('TELEGRAM_CHAT_ID','')
         if not token or not chat:raise ValueError('notification credential')
-        print(json.dumps(dict(status=run_cycle(store,rows,quotes,lambda msg:transport(msg,token,chat)),requests=store.calls,official_score=False)))
+        print(json.dumps(dict(status=run_cycle(store,rows,quotes,lambda msg:transport(msg,token,chat),muted=True),requests=store.calls,official_score=False)))
 if __name__=='__main__':
     try:main()
     except Exception as e:

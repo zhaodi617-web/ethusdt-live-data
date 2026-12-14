@@ -21,8 +21,29 @@ jobs:
           persist-credentials: false
       - name: Verify admitted runner identity
         run: |
-          test "$(git hash-object research/v1_dg_notify_v1/runner.py)" = "12e5c8c0fe2573d8679c298a43af74bca31732ba"
+          test "$(git hash-object research/v1_dg_notify_v1/runner.py)" = "de963e053b8f1ef8e92d89f1a2e38d722e4f1fb5"
           python3 -m py_compile research/v1_dg_notify_v1/runner.py
+          python3 -B - <<'PY'
+          import copy
+          from unittest.mock import patch
+          from research.v1_dg_notify_v1 import runner as r
+          class Mem:
+              def __init__(self): self.s=r.initial(1,'auto')
+              def read(self): return 'synthetic',copy.deepcopy(self.s)
+              def write(self,rev,s): self.s=copy.deepcopy(s);return True
+          t=6000000; f={'t':t,'target':t+r.HORIZON,'price':100}
+          m=Mem(); calls=[]
+          with patch.object(r,'fresh_candidates',return_value=[f]):
+              assert r.run_cycle(m,[],[],lambda x:calls.append(x),lambda:t,muted=True)=='MUTED_BY_POLICY'
+              assert r.run_cycle(m,[],[],lambda x:calls.append(x),lambda:t,muted=True)=='NO_SIGNAL'
+          assert not calls and next(iter(m.s['events'].values()))['delivery']=='MUTED_BY_POLICY'
+          e=next(iter(m.s['events'].values())); e['delivery']='ACK'; e['ack']={'date_ms':t,'message_id':1}
+          at=t+r.HORIZON+10*r.MIN
+          with patch.object(r,'fresh_candidates',return_value=[]):
+              assert r.run_cycle(m,[],[],lambda x:(calls.append(x) or {'date_ms':at,'message_id':2}),lambda:at,muted=True)=='NO_SIGNAL/ACK'
+          assert len(calls)==1
+          print('PASS: muted fresh prediction, preserved old ACK verification')
+          PY
       - name: Independent prediction and fixed-target verification
         env:
           MODE: auto
