@@ -1,0 +1,55 @@
+name: CG1 isolation real read-only migration gate
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/cg1-isolation-live-readonly-gate.yml']
+permissions:
+  contents: read
+concurrency:
+  group: cg1-isolation-live-readonly-gate
+  cancel-in-progress: false
+jobs:
+  audit:
+    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/main' && vars.CG_STORAGE_AUTHORIZED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Checkout exact reviewed candidate
+        uses: actions/checkout@v4
+        with:
+          ref: 8417978f0fde7256eff85b8b0affd6bffbb75400
+          persist-credentials: false
+          path: candidate
+      - name: Read public legacy notification IDs
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+          path: public-main
+          sparse-checkout: cg_direction_telegram_state.json
+          sparse-checkout-cone-mode: false
+      - name: Read private main ledger and model history
+        uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          persist-credentials: false
+          path: private-main
+          sparse-checkout: models/cg_v1
+      - name: Read private isolated ledger
+        uses: actions/checkout@v4
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: cg1-delivery-isolation-v1
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          persist-credentials: false
+          path: private-isolated
+          sparse-checkout: models/cg_v1
+      - name: Run reviewed migration gate without send credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B candidate/research/cg1_delivery_isolation_candidate.py --self-test
+          python3 -B candidate/research/cg1_delivery_adapter.py --public public-main --private private-main --isolated private-isolated --mode read-only
+          echo "Read-only review completed. No activation, no private write, no Telegram."
