@@ -44,6 +44,7 @@ jobs:
           repository: zhaodi617-web/observer-ladder-private-data
           ref: main
           token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          persist-credentials: false
           path: private-storage
 
       - name: Evaluate candidates
@@ -51,33 +52,10 @@ jobs:
 
       - name: Save private ledger
         if: success()
-        working-directory: private-storage
+        env:
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_TOKEN }}
+        shell: bash
         run: |
-          set -eu
-          test -f research/talent_semifinal_v1/state.json || exit 0
-          git config user.name 'observer-ladder-audit'
-          git config user.email 'observer-ladder-audit@users.noreply.github.com'
-          git add -- research/talent_semifinal_v1/state.json
-          git diff --cached --quiet && exit 0
-          git commit -m 'Update independent talent semifinal ledger'
-          # Other independent workflows also write private main. Retry only
-          # non-destructive fetch/rebase/push; stop on a real ledger conflict.
-          for attempt in 1 2 3 4 5; do
-            if git fetch origin main; then
-              if git merge-base --is-ancestor HEAD origin/main; then
-                echo 'Ledger commit already present on remote'
-                exit 0
-              fi
-              if ! git rebase origin/main; then
-                git rebase --abort
-                echo 'Ledger conflict; refusing to overwrite remote state'
-                exit 1
-              fi
-              if git push origin HEAD:main; then
-                exit 0
-              fi
-            fi
-            if [ "$attempt" -lt 5 ]; then sleep "$((attempt * 2))"; fi
-          done
-          echo 'Private ledger save retries exhausted'
-          exit 1
+          set -euo pipefail
+          PYTHONPATH=research python3 -m unittest -q research/test_private_single_file_cas.py
+          python3 research/private_single_file_cas.py private-storage research/talent_semifinal_v1/state.json
