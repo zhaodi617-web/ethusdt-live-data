@@ -444,4 +444,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Prevent old queued/replayed workflow definitions checking out this code
+    # from bypassing the isolated durable claim. Shared import callers unchanged.
+    raise SystemExit("Legacy CG1 direct sender retired; use isolated delivery adapter.")
