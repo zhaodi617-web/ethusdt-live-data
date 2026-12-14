@@ -61,7 +61,7 @@ jobs:
           
           def key_for(e,kind): return f"{e['t']}:{kind}"
           
-          def select(audit,ledger,now):
+          def select(audit,ledger,now,muted=False):
               if audit.get('version')!=AUDIT_VERSION: raise ValueError('audit version mismatch')
               if ledger.get('version')!=VERSION or ledger.get('activation')!=audit['activation']: raise ValueError('notification version/activation mismatch')
               entries=ledger['entries']; result=[]
@@ -71,6 +71,9 @@ jobs:
                   if type(t)!=int or type(target)!=int or target!=t+H or t<=audit['activation'] or e.get('d') not in (-1,1) or e.get('endpoint_integrity'): continue
                   k=key_for(e,'prediction'); v=key_for(e,'verification')
                   if k not in entries:
+                      if muted:
+                          result.append((k,'mute',e))
+                          continue
                       if e.get('capture_status')=='LIVE_WINDOW' and e.get('result')=='PENDING' and t<=now<target:
                           result.append((k,'prediction',e))
                       elif now>=target or e.get('capture_status')=='EXPIRED': result.append((k,'skip',e))
@@ -146,15 +149,17 @@ jobs:
               audit=json.loads(auditpath.read_bytes()); path=root/'research/cg2_hv_notifications_v1/state.json'
               ledger=json.loads(path.read_bytes()) if path.exists() else dict(version=VERSION,activation=audit['activation'],entries={})
               lines=(root/'models/cg_v2/cg_direction_v2_observations.jsonl').read_bytes().splitlines(keepends=True)
-              candidates=select(audit,ledger,now_ms())
+              candidates=select(audit,ledger,now_ms(),muted=True)
               if mode=='dry_run':
                   for _,kind,e in candidates:
-                      if kind!='skip': message(e,kind,lines,now_ms())
+                      if kind not in ('skip','mute'): message(e,kind,lines,now_ms())
                   print('PASS: dry run; no message and no notification ledger write'); return
               git(root,'config','user.name','observer-ladder-audit'); git(root,'config','user.email','observer-ladder-audit@users.noreply.github.com')
               for key,kind,e in candidates:
                   if key in ledger['entries']: continue
                   n=now_ms()
+                  if kind=='mute':
+                      ledger['entries'][key]=dict(status='MUTED_BY_POLICY',recorded_at_ms=n); persist(root,ledger); continue
                   if kind=='skip' or (kind=='prediction' and n>=e['target']):
                       ledger['entries'][key]=dict(status='SKIPPED_EXPIRED',recorded_at_ms=n); persist(root,ledger); continue
                   text=message(e,kind,lines,n)
@@ -183,6 +188,8 @@ jobs:
                   row=dict(model_inputs_usable=True,candidate=dict(prediction_time_ms=self.t,reference_price=100,rule_version='1.2',features=dict(prior_2h_high=103,prior_2h_low=100,all_oi_change_1h_pct=.4),advanced_features=dict(spot_imbalance=.05,futures_imbalance=.05)))
                   self.lines=[json.dumps(row).encode()+b'\n'];self.e['source_sha']=hashlib.sha256(self.lines[0]).hexdigest()
                   self.a=dict(version=AUDIT_VERSION,activation=1,events=[self.e]);self.l=dict(version=VERSION,activation=1,entries={})
+              def test_muted(self):self.assertEqual(select(self.a,self.l,self.t+1,muted=True)[0][1],'mute')
+              def test_muted_keeps_verification(self):self.l['entries'][key_for(self.e,'prediction')]={'status':'ACK'};self.e['result']='HIT';self.assertEqual(select(self.a,self.l,self.t+H,muted=True)[0][1],'verification')
               def test_fresh(self):self.assertEqual(select(self.a,self.l,self.t+1)[0][1],'prediction')
               def test_expiry(self):self.assertEqual(select(self.a,self.l,self.t+H)[0][1],'skip')
               def test_old(self):self.a['activation']=self.t;self.l['activation']=self.t;self.assertEqual(select(self.a,self.l,self.t+1),[])
