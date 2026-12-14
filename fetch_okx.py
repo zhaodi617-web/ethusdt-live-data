@@ -1,6 +1,7 @@
 import json
 import urllib.request
 from datetime import datetime, timezone
+from fetch_candles import read_with_retry
 
 url = "https://www.okx.com/api/v5/market/ticker?instId=ETH-USDT-SWAP"
 
@@ -9,8 +10,7 @@ request = urllib.request.Request(
     headers={"User-Agent": "Mozilla/5.0"}
 )
 
-with urllib.request.urlopen(request, timeout=15) as response:
-    result = json.load(response)
+result = read_with_retry(request, timeout=15)
 
 if result.get("code") != "0" or not result.get("data"):
     raise RuntimeError("OKX API returned invalid data")
