@@ -54,7 +54,7 @@ jobs:
           VERSION = 'cg2_alert_1.0'
           POSITION_VERSION = 'early_position_1.1'
           LEGACY_POSITION_VERSION = 'early_position_1.0'
-          DELIVERY_POLICY = 'cg2_early_down_continuation_only_1.0'
+          DELIVERY_POLICY = 'cg2_all_new_predictions_muted_2026_12_14'
           M15, M30, HOUR = 900000, 1800000, 3600000
           NOW = int(time.time()*1000)
           root = Path('private-storage')
@@ -269,11 +269,10 @@ jobs:
           save()
 
           def delivery_allowed(e):
-              return (e.get('level')=='EARLY' and
-                      e.get('early_type')=='CONTINUATION' and
-                      e.get('direction')==-1)
+              # Research signals remain in the ledger; only new delivery is muted.
+              return False
 
-          assert delivery_allowed({'level':'EARLY','early_type':'CONTINUATION','direction':-1})
+          assert not delivery_allowed({'level':'EARLY','early_type':'CONTINUATION','direction':-1})
           assert not delivery_allowed({'level':'EARLY','early_type':'CONTINUATION','direction':1})
           assert not delivery_allowed({'level':'EARLY','early_type':'REVERSAL','direction':-1})
           assert not delivery_allowed({'level':'EARLY','early_type':'REVERSAL','direction':1})
