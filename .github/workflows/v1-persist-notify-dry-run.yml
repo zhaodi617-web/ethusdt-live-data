@@ -198,17 +198,21 @@ jobs:
               def create(self,path,obj):
                   # Create only: no sha, no overwrite; ambiguity is never permission to send.
                   payload={'message':'Record V1 PERSIST research notification metadata','branch':'main','content':base64.b64encode(json.dumps(obj,sort_keys=True,allow_nan=False).encode()).decode()}
-                  # A rejected result create can race unrelated commits on private main.
-                  # Retry ONLY an explicit HTTP rejection, never a transport-ambiguous PUT.
-                  # Result writes are immutable and this loop cannot call Telegram.
+                  # An explicit HTTP 409 can race unrelated commits on private main.
+                  # A reservation must be OWNED by this invocation's confirmed create.
+                  # Never send on a preexisting reservation or a transport-ambiguous PUT.
+                  result_path=path.endswith('/result.json')
+                  reservation_path=path.endswith('/reservation.json')
                   for attempt in range(3):
                       status,reply=self.request(path,payload)
                       if status==201:break
-                      if not path.endswith('/result.json') or status not in (409,422) or attempt==2:
-                          print(json.dumps({'storage_create_rejected':status,'result_path':path.endswith('/result.json')}))
+                      retryable=(result_path and status in (409,422)) or (reservation_path and status==409)
+                      if not retryable or attempt==2:
+                          print(json.dumps({'storage_create_rejected':status,'result_path':result_path}))
                           return False
                       seen=self.read(path)
-                      if seen is not None:return seen==obj
+                      if seen is not None:
+                          return result_path and seen==obj
                       time.sleep(0.5*(attempt+1))
                   if not reply.get('commit',{}).get('sha'):raise RuntimeError('commit receipt missing')
                   # A confirmed create may briefly precede visibility on the read endpoint.
@@ -305,10 +309,31 @@ jobs:
                   st.request=fail
                   with self.assertRaises(TimeoutError):st.create('events/1/result.json',{'status':'ACK'})
                   self.assertEqual(len(calls),1)
-              def test_reservation_create_rejected_no_retry(self):
-                  st=Store('test');calls=[]
+              def test_reservation_409_retry_after_absent(self):
+                  from unittest.mock import patch
+                  obj={'status':'RESERVED_NO_RETRY'};st=Store('test');calls=[]
+                  replies=iter([(409,None),(201,{'commit':{'sha':'a'}})])
+                  st.request=lambda p,data=None:(calls.append(data) or next(replies))
+                  reads=iter([None,obj]);st.read=lambda p:next(reads)
+                  with patch('delivery.time.sleep'):self.assertTrue(st.create('events/1/reservation.json',obj))
+                  self.assertEqual(len(calls),2)
+              def test_reservation_existing_even_identical_no_send_permission(self):
+                  obj={'status':'RESERVED_NO_RETRY'};st=Store('test');calls=[]
                   st.request=lambda p,data=None:(calls.append(data) or (409,None))
+                  st.read=lambda p:obj
+                  self.assertFalse(st.create('events/1/reservation.json',obj))
+                  self.assertEqual(len(calls),1)
+              def test_reservation_422_no_retry(self):
+                  st=Store('test');calls=[]
+                  st.request=lambda p,data=None:(calls.append(data) or (422,None))
                   self.assertFalse(st.create('events/1/reservation.json',{'status':'RESERVED_NO_RETRY'}))
+                  self.assertEqual(len(calls),1)
+              def test_reservation_transport_ambiguous_no_retry(self):
+                  st=Store('test');calls=[]
+                  def fail(p,data=None):
+                      calls.append(data);raise TimeoutError('ambiguous')
+                  st.request=fail
+                  with self.assertRaises(TimeoutError):st.create('events/1/reservation.json',{'status':'RESERVED_NO_RETRY'})
                   self.assertEqual(len(calls),1)
               def test_store_readback_delayed(self):
                   from unittest.mock import patch
