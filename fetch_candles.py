@@ -9,11 +9,11 @@ from datetime import datetime, timezone
 BASE = "https://www.okx.com/api/v5/market/candles"
 SYMBOL = "ETH-USDT-SWAP"
 
-def read_with_retry(req):
+def read_with_retry(req, *, timeout=20):
     """Bound transient read retries; never turn stale or invalid data into success."""
     for attempt in range(4):
         try:
-            with urllib.request.urlopen(req, timeout=20) as response:
+            with urllib.request.urlopen(req, timeout=timeout) as response:
                 return json.load(response)
         except urllib.error.HTTPError as exc:
             if exc.code not in (429, 500, 502, 503, 504) or attempt == 3:
