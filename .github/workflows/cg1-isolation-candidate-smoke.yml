@@ -7,6 +7,7 @@ on:
       - 'research/cg1_delivery_isolation_candidate.py'
       - 'cg_direction_telegram.py'
       - 'research/cg1_delivery_cutover_plan.py'
+      - 'research/cg1_delivery_adapter.py'
 permissions:
   contents: read
 concurrency:
@@ -106,4 +107,44 @@ jobs:
               q=compare(public,private,isolated,1797300000000)
               assert q['unresolved']==1 and not q['ready_for_review']
           print('PASS: migration gate blocks missing history and unresolved claims; activation prohibited')
+          PY
+      - name: Actual adapter and Telegram receipt parser (mocked)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import copy, io, json, tempfile
+          from pathlib import Path
+          from unittest.mock import patch
+          import cg_direction_telegram as n
+          from research.cg1_delivery_adapter import execute
+          from research.cg1_delivery_isolation_candidate import FILE
+          NOW=1797300000000
+          t=NOW-60000
+          class Mem:
+              def __init__(self): self.s={'sent_events':['prediction:1']}
+              def load(self): return copy.deepcopy(self.s)
+              def save(self,s): self.s=copy.deepcopy(s)
+          with tempfile.TemporaryDirectory() as d:
+              root=Path(d); public=root/'public'; private=root/'private'
+              public.mkdir(); (private/'models/cg_v1').mkdir(parents=True)
+              (public/'cg_direction_telegram_state.json').write_text(json.dumps({'sent_events':['prediction:1']}))
+              (private/FILE).write_text(json.dumps({'sent_events':['prediction:1']}))
+              p=private/'models/cg_v1/cg_direction_v1_predictions.jsonl'
+              p.write_text(json.dumps(dict(model='cg_direction_v1',prediction_time_ms=t,signal='CG_DOWN',score=-4,reference_price=1500,rule_version='1.0'))+'\n')
+              (private/'models/cg_v1/cg_direction_v1_verifications.jsonl').write_text('')
+              store=Mem()
+              requests=[]
+              def fake_open(request,timeout):
+                  requests.append(request.method)
+                  assert store.s['delivery_records']['prediction:'+str(t)]['status']=='CLAIMED'
+                  return io.BytesIO(json.dumps({'ok':True,'result':{'message_id':123,'date':NOW//1000}}).encode())
+              with patch.dict('os.environ',{'CG_TELEGRAM_BOT_TOKEN':'synthetic','CG_TELEGRAM_CHAT_ID':'synthetic'}),patch('urllib.request.urlopen',side_effect=fake_open):
+                  q=execute(public,private,store,lambda:NOW,n.send_message)
+                  execute(public,private,store,lambda:NOW,n.send_message)
+              assert requests==['POST']
+              assert q==dict(known_ids=2,ack=1,unresolved=0,expired=0)
+              assert store.s['delivery_records']['prediction:'+str(t)]['message_id']==123
+              assert json.loads((private/FILE).read_text())=={'sent_events':['prediction:1']}
+          print('PASS: actual adapter, existing receipt parser, durable claim, one mock transport, no main write')
           PY
