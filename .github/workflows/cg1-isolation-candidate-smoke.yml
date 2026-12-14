@@ -6,6 +6,7 @@ on:
       - '.github/workflows/cg1-isolation-candidate-smoke.yml'
       - 'research/cg1_delivery_isolation_candidate.py'
       - 'cg_direction_telegram.py'
+      - 'research/cg1_delivery_cutover_plan.py'
 permissions:
   contents: read
 concurrency:
@@ -75,4 +76,34 @@ jobs:
               run_cycle(blocked,known,collect,lambda m:(sent.append(m) or dict(message_id=1,telegram_date_ms=NOW)),lambda:NOW)
               assert sent==[expected[1][2]]
           print('PASS: original CG1 message and eligibility integration; replay and unresolved claim blocked; zero network calls')
+          PY
+      - name: Migration gate and rollback blockers (offline)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import json, tempfile
+          from pathlib import Path
+          from research.cg1_delivery_cutover_plan import compare
+          from research.cg1_delivery_isolation_candidate import FILE
+          with tempfile.TemporaryDirectory() as d:
+              root=Path(d); public=root/'public'; private=root/'private'; isolated=root/'isolated'
+              for x in (public,private,isolated):x.mkdir()
+              def save(base,rel,data):
+                  f=base/rel;f.parent.mkdir(parents=True,exist_ok=True);f.write_text(json.dumps(data))
+              save(public,'cg_direction_telegram_state.json',{'sent_events':['prediction:1']})
+              save(private,FILE,{'sent_events':['prediction:1','verification:1']})
+              save(isolated,FILE,{'sent_events':['prediction:1','verification:1']})
+              source=private/'models/cg_v1'
+              (source/'cg_direction_v1_predictions.jsonl').write_text('')
+              (source/'cg_direction_v1_verifications.jsonl').write_text('')
+              q=compare(public,private,isolated,1797300000000)
+              assert q['ready_for_review'] and not q['activation_authorized'] and q['telegram_requests']==0
+              save(isolated,FILE,{'sent_events':['prediction:1']})
+              q=compare(public,private,isolated,1797300000000)
+              assert q['missing_on_isolated']==1 and not q['ready_for_review']
+              save(isolated,FILE,{'sent_events':['prediction:1','verification:1'],'delivery_records':{'prediction:2':{'status':'CLAIMED'}}})
+              q=compare(public,private,isolated,1797300000000)
+              assert q['unresolved']==1 and not q['ready_for_review']
+          print('PASS: migration gate blocks missing history and unresolved claims; activation prohibited')
           PY
