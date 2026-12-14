@@ -1,0 +1,78 @@
+name: CG1 isolation candidate offline smoke
+on:
+  push:
+    branches: [infra-cg1-isolation-candidate]
+    paths:
+      - '.github/workflows/cg1-isolation-candidate-smoke.yml'
+      - 'research/cg1_delivery_isolation_candidate.py'
+      - 'cg_direction_telegram.py'
+permissions:
+  contents: read
+concurrency:
+  group: cg1-isolation-candidate-smoke
+  cancel-in-progress: false
+jobs:
+  synthetic:
+    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/infra-cg1-isolation-candidate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exact committed candidate self tests
+        run: python3 -B research/cg1_delivery_isolation_candidate.py --self-test
+      - name: Original CG1 selection and isolated ledger integration (offline)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B - <<'PY'
+          import copy, json, tempfile
+          from pathlib import Path
+          from unittest.mock import patch
+          import cg_direction_telegram as old
+          from research.cg1_delivery_isolation_candidate import run_cycle
+
+          NOW=1797300000000
+          P=NOW-60000
+          V=NOW-3660000
+          class Mem:
+              def __init__(self, ids): self.s={'sent_events':list(ids)}
+              def load(self): return copy.deepcopy(self.s)
+              def save(self, state): self.s=copy.deepcopy(state)
+          def write_lines(path, rows):
+              path.write_text(''.join(json.dumps(r)+'\n' for r in rows))
+          with tempfile.TemporaryDirectory() as d, patch('urllib.request.urlopen', side_effect=AssertionError('Network prohibited')):
+              root=Path(d)
+              predictions=root/'predictions.jsonl'; verifications=root/'verifications.jsonl'; state=root/'state.json'
+              def prediction(t,signal='CG_DOWN',score=-4):
+                  return dict(model='cg_direction_v1',prediction_time_ms=t,signal=signal,score=score,reference_price=1500,rule_version='1.0')
+              write_lines(predictions,[prediction(V),prediction(P),prediction(P-1,'CG_UP',4),prediction(P-2,'CG_DOWN',-3),prediction(NOW-3600000)])
+              write_lines(verifications,[dict(model='cg_direction_v1',prediction_time_ms=V,signal='CG_DOWN',verified_at_ms=NOW-1000,verification_time_ms=NOW-2000,result='HIT',reference_price=1500,verification_price=1490,return_pct=-0.666)])
+              def collect(sent):
+                  state.write_text(json.dumps({'sent_events':sorted(sent)}))
+                  with patch.multiple(old,PREDICTIONS=predictions,VERIFICATIONS=verifications,STATE=state):
+                      events=old.collect_events(NOW)
+                  return [(t,k,m,old.PREDICTION_AGE_MS if k.startswith('prediction:') else old.VERIFICATION_AGE_MS) for t,k,m in events]
+              known=['prediction:'+str(V)]
+              expected=collect(set(known))
+              assert [e[1] for e in expected]==['prediction:'+str(P),'verification:'+str(V)]
+              calls=[]; store=Mem(known)
+              def fake_send(msg):
+                  calls.append(msg)
+                  return dict(message_id=len(calls),telegram_date_ms=NOW)
+              run_cycle(store,known,collect,fake_send,lambda:NOW)
+              assert calls==[x[2] for x in expected]
+              assert len(store.s['sent_events'])==3
+              run_cycle(store,known,collect,fake_send,lambda:NOW)
+              assert len(calls)==2
+              assert all(r['status']=='ACK' for r in store.s['delivery_records'].values())
+              # Candidate must not infer an ACK from an unresolved prior claim.
+              blocked=Mem(known)
+              blocked.s['delivery_records']={'prediction:'+str(P):{'status':'CLAIMED'}}
+              blocked.s['delivery_version']='cg1_delivery_isolation_candidate_1'
+              sent=[]
+              run_cycle(blocked,known,collect,lambda m:(sent.append(m) or dict(message_id=1,telegram_date_ms=NOW)),lambda:NOW)
+              assert sent==[expected[1][2]]
+          print('PASS: original CG1 message and eligibility integration; replay and unresolved claim blocked; zero network calls')
+          PY
