@@ -378,23 +378,32 @@ jobs:
             exit 0
           fi
 
+          base=$(git rev-parse HEAD)
+          file=models/cg_v1/cg_direction_telegram_state.json
           git commit -m "Save private CG notification state"
 
-          for attempt in 1 2 3 4 5; do
-            git fetch origin main
-
-            if ! git rebase origin/main; then
-              git rebase --abort || true
-              echo "State conflict; no records overwritten"
-              exit 1
+          for attempt in 1 2 3 4 5 6 7 8; do
+            echo "CG notification persistence attempt $attempt/8"
+            if git fetch origin main; then
+              if git merge-base --is-ancestor HEAD origin/main; then
+                echo "Private notification commit already present"
+                exit 0
+              fi
+              if ! git diff --quiet "$base" origin/main -- "$file"; then
+                echo "::error::Concurrent notification ledger modification; refusing overwrite"
+                exit 1
+              fi
+              if ! git rebase origin/main; then
+                git rebase --abort || true
+                echo "::error::State conflict; no records overwritten"
+                exit 1
+              fi
+              if git push origin HEAD:main; then
+                echo "Private notification state saved"
+                exit 0
+              fi
             fi
-
-            if git push origin HEAD:main; then
-              echo "Private notification state saved"
-              exit 0
-            fi
-
-            sleep 3
+            if [ "$attempt" -lt 8 ]; then sleep "$((attempt + RANDOM % 6))"; fi
           done
 
           echo "Private notification persistence failed"
