@@ -55,16 +55,28 @@ jobs:
           test "$(git diff --cached --name-only)" = "$file"
           base=$(git rev-parse HEAD)
           git commit -m "Update isolated confirmed minute cache" >/dev/null
-          for attempt in 1 2 3; do
-            git fetch origin main --quiet
-            if ! git diff --quiet "$base" origin/main -- "$file"; then
-              echo "Concurrent cache write; abort without overwrite"
-              exit 1
+          for attempt in 1 2 3 4 5 6; do
+            echo "Cache persistence attempt $attempt/6"
+            if git fetch origin main --quiet; then
+              if git merge-base --is-ancestor HEAD origin/main; then
+                echo "Cache commit already present"
+                exit 0
+              fi
+              if ! git diff --quiet "$base" origin/main -- "$file"; then
+                echo "::error::Concurrent cache file modification; refusing overwrite"
+                exit 1
+              fi
+              if ! git rebase origin/main; then
+                git rebase --abort || true
+                echo "::error::Cache rebase conflict; refusing overwrite"
+                exit 1
+              fi
+              if git push origin HEAD:main; then
+                echo "Confirmed minute cache saved"
+                exit 0
+              fi
             fi
-            if git rebase origin/main >/dev/null 2>&1 && git push origin HEAD:main >/dev/null 2>&1; then
-              exit 0
-            fi
-            git rebase --abort >/dev/null 2>&1 || true
-            sleep 2
+            if [ "$attempt" -lt 6 ]; then sleep "$((attempt + RANDOM % 4))"; fi
           done
+          echo "::error::Cache persistence retry budget exhausted"
           exit 1
