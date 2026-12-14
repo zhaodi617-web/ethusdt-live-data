@@ -1,10 +1,10 @@
 {
   "model": "observer_v1_r_shadow_v0",
   "rule_version": "1.1_long_horizon",
-  "evaluated_at_utc": "2026-12-14T01:11:16.098000+00:00",
+  "evaluated_at_utc": "2026-12-14T01:16:06.835000+00:00",
   "predictions_total": 788,
   "new_predictions": 0,
-  "new_verifications": 0,
+  "new_verifications": 3,
   "by_horizon": {
     "15": {
       "hits": 295,
@@ -31,21 +31,21 @@
       "hits": 250,
       "misses": 297,
       "flats": 53,
-      "abstains": 186,
+      "abstains": 187,
       "direction_hit_rate_pct": 45.7
     },
     "120": {
       "hits": 159,
       "misses": 179,
       "flats": 10,
-      "abstains": 134,
+      "abstains": 135,
       "direction_hit_rate_pct": 47.04
     },
     "180": {
       "hits": 145,
       "misses": 185,
       "flats": 19,
-      "abstains": 132,
+      "abstains": 133,
       "direction_hit_rate_pct": 43.94
     }
   },
