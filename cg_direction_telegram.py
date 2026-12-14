@@ -409,6 +409,15 @@ def send_message(message):
             "CG Telegram rejected message"
         )
 
+    # Shared callers may ignore the return value as before. The isolated
+    # CG1 adapter validates these exact API receipt fields before marking ACK.
+    receipt = result.get("result")
+    if not isinstance(receipt, dict):
+        return {}
+    stamp = receipt.get("date")
+    return {"message_id": receipt.get("message_id"),
+            "telegram_date_ms": stamp * 1000 if type(stamp) is int else None}
+
 
 def main():
     now = int(time.time() * 1000)
@@ -435,4 +444,6 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # Prevent old queued/replayed workflow definitions checking out this code
+    # from bypassing the isolated durable claim. Shared import callers unchanged.
+    raise SystemExit("Legacy CG1 direct sender retired; use isolated delivery adapter.")
