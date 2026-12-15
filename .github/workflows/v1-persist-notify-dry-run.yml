@@ -165,6 +165,7 @@ jobs:
           """Research notification candidate, separate private ledger, no orders."""
           import base64, json, os, re, time, signal, urllib.request, urllib.error, urllib.parse
           from candidate import decisions, message, MAX_AGE, START, integer, digest
+          from research.persist_receipt_recovery import persist_receipt
           PRIVATE='zhaodi617-web/observer-ladder-private-data'
           PREFIX='research/v1_persist_notify_v1/'
           VERSION='v1_persist_notify_v1'
@@ -188,7 +189,7 @@ jobs:
                       if len(raw)>200000: raise ValueError('response size')
                       return status,json.loads(raw)
                   except urllib.error.HTTPError as e:
-                      if e.code in (404,409,422): return e.code,None
+                      if e.code in (404,409,422) or (data is not None and path.endswith('/result.json')): return e.code,None
                       raise RuntimeError('private API failure') from None
               def read(self,path):
                   status,obj=self.request(path)
@@ -202,6 +203,7 @@ jobs:
                   # A reservation must be OWNED by this invocation's confirmed create.
                   # Never send on a preexisting reservation or a transport-ambiguous PUT.
                   result_path=path.endswith('/result.json')
+                  if result_path:return persist_receipt(self.request,self.read,path,payload,obj)
                   reservation_path=path.endswith('/reservation.json')
                   for attempt in range(3):
                       status,reply=self.request(path,payload)
@@ -293,7 +295,7 @@ jobs:
                   obj={'status':'ACK','message_id':1}; st=Store('test'); calls=[]
                   replies=iter([(409,None),(201,{'commit':{'sha':'a'}})])
                   st.request=lambda p,data=None:(calls.append(data) or next(replies))
-                  reads=iter([None,obj]);st.read=lambda p:next(reads)
+                  reads=iter([None,None,obj]);st.read=lambda p:next(reads)
                   with patch('delivery.time.sleep'):self.assertTrue(st.create('events/1/result.json',obj))
                   self.assertEqual(len(calls),2);self.assertEqual(calls[0],calls[1])
               def test_result_create_existing_conflict(self):
@@ -307,7 +309,8 @@ jobs:
                   def fail(p,data=None):
                       calls.append(data);raise TimeoutError('ambiguous')
                   st.request=fail
-                  with self.assertRaises(TimeoutError):st.create('events/1/result.json',{'status':'ACK'})
+                  st.read=lambda p: (_ for _ in ()).throw(TimeoutError())
+                  self.assertFalse(st.create('events/1/result.json',{'status':'ACK'}))
                   self.assertEqual(len(calls),1)
               def test_reservation_409_retry_after_absent(self):
                   from unittest.mock import patch
@@ -393,7 +396,7 @@ jobs:
               elif event!='workflow_dispatch' or mode not in ('smoke','activate'):raise ValueError('manual mode')
               store=Store(os.environ.pop('PRIVATE_DATA_TOKEN',''))
               source=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()
-              codehash=hashlib.sha256(b''.join(Path(x).read_bytes() for x in ('candidate.py','delivery.py','runner.py'))).hexdigest()
+              codehash=hashlib.sha256(b''.join(Path(x).read_bytes() for x in ('candidate.py','delivery.py','runner.py','research/persist_receipt_recovery.py'))).hexdigest()
               if mode=='smoke':
                   path=f'smoke/{run}.json'; receipt=dict(version=VERSION,run_id=run,created_ms=clock(),send_authorized=False,official_score=False,code_sha256=codehash,source_commit=source)
                   out={'status':'SMOKE_PERSISTED' if store.create(path,receipt) else 'SMOKE_UNCONFIRMED','sent':0}
@@ -414,6 +417,7 @@ jobs:
                   print(json.dumps({'status':'BLOCKED','error_type':type(e).__name__,'official_score':False}));sys.exit(1)
           PERSIST_RUNNER
           python3 -m unittest -q test_candidate test_delivery
+          PYTHONPATH=research python3 -m unittest -q test_persist_receipt_recovery
           timeout --signal=KILL 100s python3 -B runner.py
       - name: Read frozen research results and independent delivery receipts
         if: github.event_name == 'workflow_run'
