@@ -265,6 +265,7 @@ jobs:
           import sys
           sys.path.insert(0, str(Path(os.environ['GITHUB_WORKSPACE'])/'source-public'/'research'))
           from oi_r_request_resilience import request_json
+          from oi_r_shared_verify import shared_cache, verification_bars
           from smoke import snapshot, latest
           from adapter_v4 import normalize
           from oi_r_cg60_freeze_draft_v2 import settle, M, SPACING, HORIZON, MAX_RECEIPT_LAG
@@ -392,8 +393,9 @@ jobs:
                   '含0.10%模拟成本；方向与盈利分开，非成交收益。'])
           def process_settlements(state,store,bot,chat):
               pending=[e for e in state['events'].values() if 'settlement' not in e and now()>=ceil(e['target'])]
+              cache=shared_cache(Path(os.environ['GITHUB_WORKSPACE'])/'source-private') if pending else {}
               for e in sorted(pending,key=lambda e:e['target'])[:3]:
-                  try: z=evaluate(e,fetch_bars(ceil(e['target'])))
+                  try: z=evaluate(e,verification_bars(e,cache,fetch_bars,now()))
                   except Exception:z=None
                   if z is None:
                       if now()>e['target']+24*60*M:
@@ -481,7 +483,7 @@ jobs:
                   print(json.dumps({'status':'FAIL_CLOSED','error_type':type(e).__name__,'stage':site.name if site else 'unknown','line':site.lineno if site else None,'reason':reason}),flush=True)
                   raise SystemExit(1) from None
           PYCODE_RESEARCH
-          PYTHONPATH="$GITHUB_WORKSPACE/source-public/research" python3 -m unittest -q test_oi_r_request_resilience
+          PYTHONPATH="$GITHUB_WORKSPACE/source-public/research" python3 -m unittest -q test_oi_r_request_resilience test_oi_r_shared_verify
           python3 -m py_compile research_runner.py
           python3 -B -c 'import research_runner; research_runner.selftest()'
           python3 -B - <<'TEST_STORAGE'
