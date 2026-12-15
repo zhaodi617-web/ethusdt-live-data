@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-12-15T00:11:04.757000+00:00",
+  "generated_at_utc": "2026-12-15T00:16:07.340000+00:00",
   "activated_at_utc": "2026-11-17T05:05:56.136000+00:00",
   "version": "v0.0.1_predeclared",
   "variants": {
@@ -9,11 +9,11 @@
       "watch": 237,
       "abstains": 173,
       "hit": 116,
-      "miss": 127,
+      "miss": 128,
       "flat": 13,
-      "pending": 1,
+      "pending": 0,
       "coverage_pct": 38.53,
-      "direction_hit_rate_pct": 47.74
+      "direction_hit_rate_pct": 47.54
     },
     "S-B": {
       "opportunities": 667,
@@ -21,11 +21,11 @@
       "watch": 0,
       "abstains": 425,
       "hit": 110,
-      "miss": 119,
+      "miss": 120,
       "flat": 12,
-      "pending": 1,
+      "pending": 0,
       "coverage_pct": 36.28,
-      "direction_hit_rate_pct": 48.03
+      "direction_hit_rate_pct": 47.83
     },
     "S-C": {
       "opportunities": 667,
@@ -33,14 +33,14 @@
       "watch": 125,
       "abstains": 396,
       "hit": 65,
-      "miss": 73,
+      "miss": 74,
       "flat": 7,
-      "pending": 1,
+      "pending": 0,
       "coverage_pct": 21.89,
-      "direction_hit_rate_pct": 47.1
+      "direction_hit_rate_pct": 46.76
     }
   },
   "new_predictions": 0,
-  "new_verifications": 0,
+  "new_verifications": 3,
   "warning": "Research only. Uses legacy first confirmed 15m close >= 60m target; no fills or net PnL."
 }
