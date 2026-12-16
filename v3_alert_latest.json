@@ -1,12 +1,21 @@
 {
-  "evaluated_at_utc": "2026-12-16T23:16:34.877000+00:00",
-  "market_quote": 1354.22,
-  "market_quote_time": 1797462953068,
+  "evaluated_at_utc": "2026-12-16T23:21:25.300000+00:00",
+  "market_quote": 1358.18,
+  "market_quote_time": 1797463250571,
   "new_alerts": [],
   "new_candidates": [],
   "note": "No live trading and no verified fills or net P&L; sampled market observations only",
-  "pending": 1,
+  "pending": 0,
   "telegram_enabled": false,
   "total_candidates": 103,
-  "updates": []
+  "updates": [
+    {
+      "id": "1797460200000",
+      "net_pnl": null,
+      "status": "TRIGGER_OBSERVED",
+      "trigger_quote_price": 1358.18,
+      "trigger_quote_time": 1797463250571,
+      "warning": "Observed sampling cross, not a fill; OHLC cannot establish intra-bar execution"
+    }
+  ]
 }
