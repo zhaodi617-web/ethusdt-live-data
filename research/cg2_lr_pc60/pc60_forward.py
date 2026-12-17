@@ -20,6 +20,27 @@ def read_cache(path,now):
         require(isinstance(v,list) and len(v)==3 and all(finite(x) and x>0 for x in v) and v[1]<=v[2]<=v[0],"INVALID_BAR")
         ks.append(t)
     return c,dict(sha256=sha(raw),first_ms=min(ks) if ks else None,last_close_ms=max(ks)+M if ks else None,count=len(ks))
+def read_verified_cache(base_path,fast_path,now):
+    base,meta=read_cache(base_path,now)
+    meta["base_sha256"]=meta["sha256"]
+    meta["fast_cache_status"]="NOT_CONFIGURED" if fast_path is None else "MISSING"
+    if fast_path is None or not Path(fast_path).is_file():
+        return base,meta
+    fast,fmeta=read_cache(fast_path,now)
+    overlap=set(base)&set(fast)
+    require(all(base[k]==fast[k] for k in overlap),"CACHE_OVERLAP_CONFLICT")
+    meta.update(fast_sha256=fmeta["sha256"],fast_count=fmeta["count"],
+                overlap_count=len(overlap),fast_last_close_ms=fmeta["last_close_ms"])
+    if not overlap:
+        # Do not assume cross-cache consistency if there is no overlapping bar.
+        meta["fast_cache_status"]="NO_OVERLAP"
+        return base,meta
+    merged={**base,**fast}
+    ks=[int(k) for k in merged]
+    meta.update(sha256=sha(json.dumps(merged,sort_keys=True,separators=(",",":"),allow_nan=False).encode()),
+                first_ms=min(ks),last_close_ms=max(ks)+M,count=len(ks),
+                fast_cache_status="MATCHED",fast_added_count=len(merged)-len(base))
+    return merged,meta
 def need_time(t):return ((int(t)+M-1)//M)*M
 def classify_missing(result,t,now,cache_meta):
     if result is not None:return "VERIFIED"
@@ -75,7 +96,7 @@ def write_new(p,obj):
     # Journal must be unique: refuse to overwrite an earlier run record.
     with p.open("x",encoding="utf-8") as f:json.dump(obj,f,indent=2,allow_nan=False);f.write("\n")
 def main():
-    p=argparse.ArgumentParser();p.add_argument("--observations",required=True);p.add_argument("--minute-cache",required=True);p.add_argument("--out-dir",required=True);p.add_argument("--mode",required=True,choices=["initialize","observe"]);p.add_argument("--source-commit",required=True);p.add_argument("--run-id",required=True);p.add_argument("--attempt",required=True);a=p.parse_args()
+    p=argparse.ArgumentParser();p.add_argument("--observations",required=True);p.add_argument("--minute-cache",required=True);p.add_argument("--fast-minute-cache");p.add_argument("--out-dir",required=True);p.add_argument("--mode",required=True,choices=["initialize","observe"]);p.add_argument("--source-commit",required=True);p.add_argument("--run-id",required=True);p.add_argument("--attempt",required=True);a=p.parse_args()
     require(re.fullmatch(r"[0-9]+",a.run_id) and re.fullmatch(r"[0-9]+",a.attempt),"INVALID_RUN_ID")
     out=Path(a.out_dir);out.mkdir(parents=True,exist_ok=True);jn=out/"journal";jn.mkdir(exist_ok=True)
     journal_path=jn/f"{a.run_id}-{a.attempt}.json";state_path=out/"state.json"
@@ -83,7 +104,7 @@ def main():
     now=int(time.time()*1000)
     try:
         raw=Path(a.observations).read_bytes();rows,skipped=read_rows(a.observations,now)
-        cache,meta=read_cache(a.minute_cache,now)
+        cache,meta=read_verified_cache(a.minute_cache,a.fast_minute_cache,now)
         prev=json.loads(state_path.read_text()) if state_path.exists() else None
         state,journal=compute(rows,cache,meta,raw,a.source_commit,now,a.mode,prev,a.run_id,a.attempt);journal["invalid_price_rows"]=skipped
         tmp=out/"state.json.tmp";tmp.write_text(json.dumps(state,indent=2,allow_nan=False)+"\n")
