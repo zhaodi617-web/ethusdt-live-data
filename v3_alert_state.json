@@ -1187,8 +1187,9 @@
       "delivery": "MUTED",
       "id": "1797467400000",
       "recorded_ms": 1797468384765,
+      "result_delivery": "MUTED",
       "signal_quote": 1373.4,
-      "status": "WATCH",
+      "status": "EXPIRED_NO_OBSERVED_CROSS",
       "structure_low": 1349.28,
       "threshold": 1365.99
     },
@@ -1206,6 +1207,16 @@
       "threshold": 1377.25,
       "trigger_quote_price": 1382.53,
       "trigger_quote_time": 1797470751273
+    },
+    "1797471000000": {
+      "created_ms": 1797471969220,
+      "delivery": "MUTED",
+      "id": "1797471000000",
+      "recorded_ms": 1797471994948,
+      "signal_quote": 1392.42,
+      "status": "WATCH",
+      "structure_low": 1352.02,
+      "threshold": 1384.5
     }
   }
 }
