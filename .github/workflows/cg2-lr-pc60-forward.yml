@@ -1,4 +1,4 @@
-# CANDIDATE ONLY. Do not merge/enable without explicit authorization.
+# Independent shadow; no production scoring or Telegram.
 name: CG2-LR-PC60 Forward Shadow
 on:
   workflow_dispatch:
@@ -57,7 +57,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ "$MODE" == "initialize" || -f private-ledger/research/cg2_lr_pc60_v1/state.json ]]; then
+          root='private-ledger/research/cg2_lr_pc60_v1'
+          # A one-time, explicitly authorized request on the private ledger branch
+          # can initialize the next scheduled run. It is consumed only in the
+          # same successful commit as state and journal; no repeated activation.
+          if [[ "$GITHUB_EVENT_NAME" == 'schedule' && ! -f "$root/state.json" && -f "$root/bootstrap.request" ]]; then
+            [[ "$(cat "$root/bootstrap.request")" == 'pc60-forward-v1-initialize-once' ]]
+            MODE=initialize
+          fi
+          echo "mode=$MODE" >> "$GITHUB_OUTPUT"
+          if [[ "$MODE" == "initialize" || -f "$root/state.json" ]]; then
             echo 'active=true' >> "$GITHUB_OUTPUT"
           else
             echo 'active=false' >> "$GITHUB_OUTPUT"
@@ -84,7 +93,7 @@ jobs:
         id: evaluate
         shell: bash
         env:
-          MODE: ${{ inputs.mode || 'observe' }}
+          MODE: ${{ steps.gate.outputs.mode }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/pc60-output"
@@ -108,6 +117,9 @@ jobs:
           if [[ "$rc" == 0 ]]; then
             test -f "$out/state.json"
             cp "$out/state.json" "$src/state.json"
+            if [[ "$MODE" == "initialize" && -f "$src/bootstrap.request" ]]; then
+              git -C private-ledger rm -q -- research/cg2_lr_pc60_v1/bootstrap.request
+            fi
           fi
           echo "engine_rc=$rc" >> "$GITHUB_OUTPUT"
 
@@ -123,7 +135,11 @@ jobs:
           git add -- "$root/journal/$id"
           if [[ -f "$root/state.json" ]]; then git add -- "$root/state.json"; fi
           while IFS= read -r p; do
-            [[ "$p" == "$root/state.json" || "$p" == "$root/journal/$id" ]] || exit 1
+            [[ "$p" == "$root/state.json" || "$p" == "$root/journal/$id" || "$p" == "$root/bootstrap.request" ]] || exit 1
+            if [[ "$p" == "$root/bootstrap.request" ]]; then
+              [[ "$(git diff --cached --name-status -- "$p")" == $'D\t'"$p" ]]
+              [[ -f "$root/state.json" ]]
+            fi
           done < <(git diff --cached --name-only)
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
