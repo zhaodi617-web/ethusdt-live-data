@@ -1,0 +1,55 @@
+name: CG2-LR-PC60 Read-only Smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cg2-lr-pc60-readonly-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    if: >-
+      github.repository == 'zhaodi617-web/ethusdt-live-data' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Checkout isolated candidate code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: research/cg2_lr_pc60
+          path: candidate-code
+
+      - name: Run synthetic checks
+        working-directory: candidate-code/research/cg2_lr_pc60
+        run: python3 -m unittest -v test_pc60_shadow.py
+
+      - name: Read pinned private research inputs
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: 3e25a70d180b7d05632eb4f737fb9a3630665fa4
+          token: ${{ secrets.CG2_PC60_READ_TOKEN }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /models/cg_v2/cg_direction_v2_observations.jsonl
+            /research/advantage_portfolio_v1/minute_cache.json
+          path: private-storage
+
+      - name: Check pinned inputs without writes or score publication
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 candidate-code/research/cg2_lr_pc60/readonly_smoke.py \
+            --observations private-storage/models/cg_v2/cg_direction_v2_observations.jsonl \
+            --minute-cache private-storage/research/advantage_portfolio_v1/minute_cache.json
