@@ -1,0 +1,136 @@
+# CANDIDATE ONLY. Do not merge/enable without explicit authorization.
+name: CG2-LR-PC60 Forward Shadow
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Initialize once, or observe an already initialized ledger
+        required: true
+        type: choice
+        options:
+          - initialize
+          - observe
+        default: observe
+  schedule:
+    - cron: '4-59/5 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: cg2-lr-pc60-forward-v1
+  cancel-in-progress: false
+jobs:
+  forward:
+    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - name: Checkout isolated frozen candidate
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: research/cg2_lr_pc60
+          path: candidate-code
+
+      - name: Check synthetic invariants
+        working-directory: candidate-code/research/cg2_lr_pc60
+        run: python3 -m unittest test_pc60_shadow.py test_pc60_forward.py
+
+      - name: Checkout isolated private ledger branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: pc60-forward-ledger-v1
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          persist-credentials: true
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /research/cg2_lr_pc60_v1/
+          path: private-ledger
+
+      - name: Activation gate
+        id: gate
+        env:
+          MODE: ${{ inputs.mode || 'observe' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$MODE" == "initialize" || -f private-ledger/research/cg2_lr_pc60_v1/state.json ]]; then
+            echo 'active=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'active=false' >> "$GITHUB_OUTPUT"
+            echo 'PC60 not activated; no observation or ledger writes.'
+            if [[ "$GITHUB_EVENT_NAME" == 'workflow_dispatch' ]]; then exit 1; fi
+          fi
+
+      - name: Read current private source without write credentials
+        if: steps.gate.outputs.active == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.CG2_PC60_READ_TOKEN }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /models/cg_v2/cg_direction_v2_observations.jsonl
+            /research/advantage_portfolio_v1/minute_cache.json
+          path: private-source
+
+      - name: Evaluate without running private repository code
+        if: steps.gate.outputs.active == 'true'
+        id: evaluate
+        shell: bash
+        env:
+          MODE: ${{ inputs.mode || 'observe' }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/pc60-output"
+          mkdir -p "$out/journal"
+          src="private-ledger/research/cg2_lr_pc60_v1"
+          if [[ -f "$src/state.json" ]]; then cp "$src/state.json" "$out/state.json"; fi
+          id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          if [[ -e "$src/journal/$id" ]]; then echo 'Duplicate run'; exit 1; fi
+          set +e
+          python3 candidate-code/research/cg2_lr_pc60/pc60_forward.py \
+            --observations private-source/models/cg_v2/cg_direction_v2_observations.jsonl \
+            --minute-cache private-source/research/advantage_portfolio_v1/minute_cache.json \
+            --out-dir "$out" --mode "$MODE" \
+            --source-commit "$(git -C private-source rev-parse HEAD)" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+          rc=$?
+          set -e
+          test -f "$out/journal/$id"
+          mkdir -p "$src/journal"
+          cp "$out/journal/$id" "$src/journal/$id"
+          if [[ "$rc" == 0 ]]; then
+            test -f "$out/state.json"
+            cp "$out/state.json" "$src/state.json"
+          fi
+          echo "engine_rc=$rc" >> "$GITHUB_OUTPUT"
+
+      - name: Commit only PC60 files on isolated branch
+        if: steps.gate.outputs.active == 'true' && steps.evaluate.outcome == 'success'
+        working-directory: private-ledger
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git branch --show-current)" == 'pc60-forward-ledger-v1' ]]
+          root='research/cg2_lr_pc60_v1'
+          id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          git add -- "$root/journal/$id"
+          if [[ -f "$root/state.json" ]]; then git add -- "$root/state.json"; fi
+          while IFS= read -r p; do
+            [[ "$p" == "$root/state.json" || "$p" == "$root/journal/$id" ]] || exit 1
+          done < <(git diff --cached --name-only)
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          # Suppress path/data-bearing commit output. No force push, no other branch.
+          git commit -q -m "PC60 shadow run $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+          git push --quiet origin HEAD:refs/heads/pc60-forward-ledger-v1
+
+      - name: Preserve failed engine status
+        if: steps.gate.outputs.active == 'true' && steps.evaluate.outputs.engine_rc != '0'
+        run: exit 1
