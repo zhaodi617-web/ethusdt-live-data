@@ -92,6 +92,7 @@ jobs:
           sparse-checkout: |
             /models/cg_v2/cg_direction_v2_observations.jsonl
             /research/advantage_portfolio_v1/minute_cache.json
+            /research/fast_verify_minutes_v1/bars.json
           path: private-source
 
       - name: Evaluate without running private repository code
@@ -112,6 +113,7 @@ jobs:
           python3 candidate-code/research/cg2_lr_pc60/pc60_forward.py \
             --observations private-source/models/cg_v2/cg_direction_v2_observations.jsonl \
             --minute-cache private-source/research/advantage_portfolio_v1/minute_cache.json \
+            --fast-minute-cache private-source/research/fast_verify_minutes_v1/bars.json \
             --out-dir "$out" --mode "$MODE" \
             --source-commit "$(git -C private-source rev-parse HEAD)" \
             --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
