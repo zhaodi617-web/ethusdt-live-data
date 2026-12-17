@@ -13,6 +13,9 @@ on:
         default: observe
   schedule:
     - cron: '4-59/5 * * * *'
+  push:
+    branches: [main]
+    paths: ['.github/workflows/cg2-lr-pc60-forward.yml']
 permissions:
   contents: read
 concurrency:
@@ -61,12 +64,15 @@ jobs:
           # A one-time, explicitly authorized request on the private ledger branch
           # can initialize the next scheduled run. It is consumed only in the
           # same successful commit as state and journal; no repeated activation.
-          if [[ "$GITHUB_EVENT_NAME" == 'schedule' && ! -f "$root/state.json" && -f "$root/bootstrap.request" ]]; then
+          if [[ ( "$GITHUB_EVENT_NAME" == 'schedule' || "$GITHUB_EVENT_NAME" == 'push' ) && ! -f "$root/state.json" && -f "$root/bootstrap.request" ]]; then
             [[ "$(cat "$root/bootstrap.request")" == 'pc60-forward-v1-initialize-once' ]]
             MODE=initialize
           fi
           echo "mode=$MODE" >> "$GITHUB_OUTPUT"
-          if [[ "$MODE" == "initialize" || -f "$root/state.json" ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$MODE" != "initialize" ]]; then
+            echo 'active=false' >> "$GITHUB_OUTPUT"
+            echo 'No one-time PC60 initialization request; push does not observe.'
+          elif [[ "$MODE" == "initialize" || -f "$root/state.json" ]]; then
             echo 'active=true' >> "$GITHUB_OUTPUT"
           else
             echo 'active=false' >> "$GITHUB_OUTPUT"
