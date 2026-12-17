@@ -1,16 +1,16 @@
 {
   "model": "observer_v1_path_audit_shadow_v0",
-  "generated_at_utc": "2026-12-17T22:11:22.462176+00:00",
+  "generated_at_utc": "2026-12-17T22:16:26.091296+00:00",
   "registered_target_pct": 0.3,
   "registered_stop_pct": 0.3,
-  "saved_evaluations": 819,
-  "new_evaluations": 0,
-  "up_original_misses": 198,
+  "saved_evaluations": 820,
+  "new_evaluations": 1,
+  "up_original_misses": 199,
   "up_misses_with_interior_target_first": 41,
   "interior_touch_counts": {
     "STOP_FIRST_IN_INTERIOR_BARS": 355,
     "TARGET_FIRST_IN_INTERIOR_BARS": 349,
-    "NONE_IN_FULL_BARS": 67,
+    "NONE_IN_FULL_BARS": 68,
     "BOTH_IN_SAME_15M_BAR_ORDER_UNKNOWN": 48
   },
   "important_limit": "First touch inside FULL 15m bars only. Partial boundary intervals are unobserved; no live fills, no full-window trading hit rate."
