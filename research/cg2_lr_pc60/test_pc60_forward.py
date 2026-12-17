@@ -1,6 +1,6 @@
 import json,tempfile,unittest
 from pathlib import Path
-from pc60_forward import compute,read_cache
+from pc60_forward import compute,read_cache,read_verified_cache
 from pc60_shadow import M
 from test_pc60_shadow import T,row,fixture
 COMMIT="1"*40
@@ -78,6 +78,40 @@ class Forward(unittest.TestCase):
             self.assertEqual(read_cache(p,T+M)[1]["count"],1)
             p.write_text(json.dumps({str(T):[99,98,100]}))
             with self.assertRaisesRegex(ValueError,"INVALID_BAR"):read_cache(p,T+M)
+    def test_fast_cache_merge_and_missing_fallback(self):
+        with tempfile.TemporaryDirectory() as d:
+            b=Path(d)/"base.json"; f=Path(d)/"fast.json"
+            b.write_text(json.dumps({str(T):[101,99,100]}))
+            c,m=read_verified_cache(b,f,T+3*M)
+            self.assertEqual(m["fast_cache_status"],"MISSING")
+            f.write_text(json.dumps({str(T):[101,99,100],str(T+M):[102,100,101]}))
+            c,m=read_verified_cache(b,f,T+3*M)
+            self.assertEqual(len(c),2)
+            self.assertEqual(m["overlap_count"],1)
+            self.assertEqual(m["fast_added_count"],1)
+            self.assertEqual(m["last_close_ms"],T+2*M)
+    def test_fast_conflict_fails_closed(self):
+        with tempfile.TemporaryDirectory() as d:
+            b=Path(d)/"base.json"; f=Path(d)/"fast.json"
+            b.write_text(json.dumps({str(T):[101,99,100]}))
+            f.write_text(json.dumps({str(T):[101,99,99]}))
+            with self.assertRaisesRegex(ValueError,"CACHE_OVERLAP_CONFLICT"):
+                read_verified_cache(b,f,T+3*M)
+    def test_fast_no_overlap_rejects_unverified_merge(self):
+        with tempfile.TemporaryDirectory() as d:
+            b=Path(d)/"base.json"; f=Path(d)/"fast.json"
+            b.write_text(json.dumps({str(T):[101,99,100]}))
+            f.write_text(json.dumps({str(T+M):[102,100,101]}))
+            c,m=read_verified_cache(b,f,T+3*M)
+            self.assertEqual(len(c),1)
+            self.assertEqual(m["fast_cache_status"],"NO_OVERLAP")
+    def test_fast_rejects_future_bars(self):
+        with tempfile.TemporaryDirectory() as d:
+            b=Path(d)/"base.json"; f=Path(d)/"fast.json"
+            b.write_text(json.dumps({str(T):[101,99,100]}))
+            f.write_text(json.dumps({str(T+M):[102,100,101]}))
+            with self.assertRaisesRegex(ValueError,"FUTURE_OR_UNALIGNED_BAR"):
+                read_verified_cache(b,f,T+M)
     def test_bad_commit(self):
         with self.assertRaisesRegex(ValueError,"INVALID_SOURCE_COMMIT"):
             compute(fixture(),{},meta({}),raw(fixture()),"bad",T+61*M,"initialize")
