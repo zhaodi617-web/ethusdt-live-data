@@ -1,12 +1,20 @@
 {
-  "evaluated_at_utc": "2026-12-17T02:41:33.038000+00:00",
-  "market_quote": 1391.99,
-  "market_quote_time": 1797475264067,
+  "evaluated_at_utc": "2026-12-17T02:46:32.430000+00:00",
+  "market_quote": 1391.73,
+  "market_quote_time": 1797475551967,
   "new_alerts": [],
   "new_candidates": [],
   "note": "No live trading and no verified fills or net P&L; sampled market observations only",
-  "pending": 1,
+  "pending": 0,
   "telegram_enabled": false,
   "total_candidates": 107,
-  "updates": []
+  "updates": [
+    {
+      "id": "1797471000000",
+      "net_pnl": null,
+      "observations": 12,
+      "status": "EXPIRED_NO_OBSERVED_CROSS",
+      "warning": "Sampled quotes do not prove no intervening touches"
+    }
+  ]
 }
