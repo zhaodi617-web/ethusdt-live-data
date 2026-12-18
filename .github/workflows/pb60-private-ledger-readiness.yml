@@ -1,0 +1,31 @@
+name: PB60 Private Ledger Readiness (No Send)
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  readiness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Checkout candidate code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify sender tests
+        working-directory: research/pb60_forward_candidate
+        run: python3 -m unittest -q test_pb60_primary_telegram.py
+      - name: Checkout isolated private forward ledger
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: pb60-forward-ledger-v1
+          token: ${{ secrets.CG2_PC60_READ_TOKEN }}
+          path: private-ledger
+          sparse-checkout: research/pb60_forward_v1
+          persist-credentials: false
+      - name: Dry-run only, no network delivery
+        run: |
+          python3 research/pb60_forward_candidate/pb60_primary_telegram.py \
+            --state private-ledger/research/pb60_forward_v1/state.json \
+            --delivery /tmp/pb60-readiness-delivery.json
