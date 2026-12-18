@@ -33,6 +33,7 @@ jobs:
           repository: zhaodi617-web/observer-ladder-private-data
           ref: main
           token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          persist-credentials: false
           path: private-storage
           sparse-checkout: |
             research/fast_verify_minutes_v1
@@ -43,40 +44,10 @@ jobs:
           PYTHONPATH=research python3 -m unittest -q research/test_fast_verify_minutes.py
           python3 research/fast_verify_minutes.py private-storage
       - name: Persist only shared fast minute cache
-        working-directory: private-storage
+        env:
+          PRIVATE_DATA_TOKEN: ${{ secrets.PRIVATE_DATA_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          file=research/fast_verify_minutes_v1/bars.json
-          git config user.name "Observer Ladder"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- "$file"
-          if git diff --cached --quiet; then exit 0; fi
-          test "$(git diff --cached --name-only)" = "$file"
-          base=$(git rev-parse HEAD)
-          git commit -m "Update isolated confirmed minute cache" >/dev/null
-          for attempt in 1 2 3 4 5 6; do
-            echo "Cache persistence attempt $attempt/6"
-            if git fetch origin main --quiet; then
-              if git merge-base --is-ancestor HEAD origin/main; then
-                echo "Cache commit already present"
-                exit 0
-              fi
-              if ! git diff --quiet "$base" origin/main -- "$file"; then
-                echo "::error::Concurrent cache file modification; refusing overwrite"
-                exit 1
-              fi
-              if ! git rebase origin/main; then
-                git rebase --abort || true
-                echo "::error::Cache rebase conflict; refusing overwrite"
-                exit 1
-              fi
-              if git push origin HEAD:main; then
-                echo "Confirmed minute cache saved"
-                exit 0
-              fi
-            fi
-            if [ "$attempt" -lt 6 ]; then sleep "$((attempt + RANDOM % 4))"; fi
-          done
-          echo "::error::Cache persistence retry budget exhausted"
-          exit 1
+          PYTHONPATH=research python3 -m unittest -q research/test_private_single_file_cas.py
+          python3 research/private_single_file_cas.py private-storage research/fast_verify_minutes_v1/bars.json
