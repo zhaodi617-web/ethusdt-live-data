@@ -262,6 +262,9 @@ jobs:
           cat > research_runner.py <<'PYCODE_RESEARCH'
           import base64, datetime, hashlib, json, math, os, time, urllib.error, urllib.parse, urllib.request, uuid
           from pathlib import Path
+          import sys
+          sys.path.insert(0, str(Path(os.environ['GITHUB_WORKSPACE'])/'source-public'/'research'))
+          from oi_r_request_resilience import request_json
           from smoke import snapshot, latest
           from adapter_v4 import normalize
           from oi_r_cg60_freeze_draft_v2 import settle, M, SPACING, HORIZON, MAX_RECEIPT_LAG
@@ -296,12 +299,8 @@ jobs:
               def req(self,method,url,data=None,missing=False):
                   request=urllib.request.Request(API+url,data=None if data is None else canonical(data),
                       headers={'Authorization':'Bearer '+self.token,'Accept':'application/vnd.github+json','Content-Type':'application/json','X-GitHub-Api-Version':'2022-11-28','User-Agent':VERSION},method=method)
-                  try:
-                      with urllib.request.urlopen(request,timeout=12) as r: return json.load(r)
-                  except urllib.error.HTTPError as e:
-                      if missing and e.code==404:return None
-                      raise RuntimeError('private storage request failed: '+str(e.code)) from None
-                  except Exception:raise RuntimeError('private storage request failed') from None
+                  kind='ref' if url.startswith('/git/ref') else 'ledger' if url.startswith(ENDPOINT) else 'other'
+                  return request_json(request,kind=kind,missing=missing)
               def load(self):
                   ref=self.req('GET','/git/ref/heads/'+BRANCH,missing=True)
                   if ref is None:return None
@@ -482,6 +481,7 @@ jobs:
                   print(json.dumps({'status':'FAIL_CLOSED','error_type':type(e).__name__,'stage':site.name if site else 'unknown','line':site.lineno if site else None,'reason':reason}),flush=True)
                   raise SystemExit(1) from None
           PYCODE_RESEARCH
+          PYTHONPATH="$GITHUB_WORKSPACE/source-public/research" python3 -m unittest -q test_oi_r_request_resilience
           python3 -m py_compile research_runner.py
           python3 -B -c 'import research_runner; research_runner.selftest()'
           python3 -B - <<'TEST_STORAGE'
