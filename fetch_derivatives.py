@@ -2,6 +2,7 @@ import json
 import urllib.request
 import urllib.parse
 from datetime import datetime, timezone
+from fetch_candles import read_with_retry
 
 BASE = "https://www.okx.com"
 SYMBOL = "ETH-USDT-SWAP"
@@ -14,10 +15,7 @@ def fetch(path, params):
         url, headers={"User-Agent": "Mozilla/5.0"}
     )
 
-    with urllib.request.urlopen(
-        request, timeout=20
-    ) as response:
-        result = json.load(response)
+    result = read_with_retry(request, timeout=20)
 
     if result.get("code") != "0":
         raise RuntimeError(
