@@ -1,0 +1,150 @@
+# Independent shadow; no Telegram, production score or trade. Source and ledger checkout use existing scoped roles.
+name: V1-D-PB60 Forward Shadow
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        required: true
+        options: [initialize, observe]
+        default: observe
+  push:
+    branches: [main]
+    paths: [".github/workflows/pb60-forward-shadow.yml"]
+  workflow_run:
+    workflows: ["Observer V1 Momentum Audit"]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: pb60-forward-shadow-v1
+  cancel-in-progress: false
+jobs:
+  observe:
+    if: >-
+      github.repository == 'zhaodi617-web/ethusdt-live-data' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'push' ||
+       (github.event.workflow_run.workflow_id == 430817885 &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.path == '.github/workflows/v1-momentum-audit.yml' ||
+         github.event.workflow_run.path == '.github/workflows/v1-momentum-audit.yml@refs/heads/main')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    env:
+      BRANCH: pb60-forward-ledger-v1
+      ROOT: research/pb60_forward_v1
+      MODE: ${{ inputs.mode || 'observe' }}
+      UPSTREAM: ${{ github.event.workflow_run.conclusion || 'manual' }}
+    steps:
+      - name: Checkout trusted code and committed public source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Validate candidate
+        working-directory: research/pb60_forward_candidate
+        run: python3 -m unittest -q test_pb60.py test_forward.py
+      - name: Read and write only isolated private ledger branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: pb60-forward-ledger-v1
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: isolated-ledger
+          sparse-checkout: research/pb60_forward_v1
+          persist-credentials: true
+      - name: Check one-time activation request
+        id: activate
+        working-directory: isolated-ledger
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git branch --show-current)" == "$BRANCH" ]]
+          mode="$MODE"
+          if [[ "$GITHUB_EVENT_NAME" == 'push' && ( -f "$ROOT/state.json" || ! -f "$ROOT/bootstrap.request" ) ]]; then
+            echo 'active=false' >> "$GITHUB_OUTPUT"
+            echo 'Push event: no one-time bootstrap request.'
+            exit 0
+          fi
+          echo 'active=true' >> "$GITHUB_OUTPUT"
+          if [[ ! -f "$ROOT/state.json" && -f "$ROOT/bootstrap.request" && ( "$UPSTREAM" == 'success' || "$UPSTREAM" == 'manual' ) ]]; then
+            [[ "$(cat "$ROOT/bootstrap.request")" == 'pb60-forward-v1-initialize-once' ]]
+            mode=initialize
+          fi
+          if [[ "$mode" == 'initialize' && -f "$ROOT/state.json" ]]; then
+            echo 'Already activated; no reinitialization.'
+            exit 1
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+      - name: Read private minute source without persistent credentials
+        id: read
+        if: steps.activate.outputs.active == 'true' && (env.UPSTREAM == 'manual' || env.UPSTREAM == 'success')
+        continue-on-error: true
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.CG2_PC60_READ_TOKEN }}
+          path: private-source
+          sparse-checkout: |
+            research/advantage_portfolio_v1
+            research/fast_verify_minutes_v1
+          persist-credentials: false
+      - name: Evaluate in isolated staging directory
+        id: engine
+        if: steps.activate.outputs.active == 'true'
+        shell: bash
+        env:
+          READ_OUTCOME: ${{ steps.read.outcome }}
+          EFFECTIVE_MODE: ${{ steps.activate.outputs.mode }}
+        run: |
+          set -euo pipefail
+          stage="$RUNNER_TEMP/pb60"
+          mkdir -p "$stage"
+          if [[ "$READ_OUTCOME" == 'failure' ]]; then UPSTREAM=startup_failure; fi
+          set +e
+          python3 research/pb60_forward_candidate/forward.py --public-root . --private-root private-source \
+            --ledger-dir "isolated-ledger/$ROOT" --stage-dir "$stage" --mode "$EFFECTIVE_MODE" --upstream "$UPSTREAM" \
+            --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT"
+          rc=$?
+          set -e
+          test -f "$stage/$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          echo "rc=$rc" >> "$GITHUB_OUTPUT"
+      - name: Commit only unique journal and new state, no force push or main
+        if: steps.activate.outputs.active == 'true' && steps.engine.outcome == 'success'
+        working-directory: isolated-ledger
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git branch --show-current)" == "$BRANCH" ]]
+          stage="$RUNNER_TEMP/pb60"
+          id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.json"
+          mkdir -p "$ROOT/journal"
+          test ! -e "$ROOT/journal/$id"
+          cp "$stage/$id" "$ROOT/journal/$id"
+          git add -- "$ROOT/journal/$id"
+          if [[ -f "$stage/state.json" ]]; then
+            cp "$stage/state.json" "$ROOT/state.json"
+            git add -- "$ROOT/state.json"
+            if [[ -f "$ROOT/bootstrap.request" ]]; then
+              [[ "$(cat "$ROOT/bootstrap.request")" == 'pb60-forward-v1-initialize-once' ]]
+              git rm -q -- "$ROOT/bootstrap.request"
+            fi
+          fi
+          while IFS= read -r p; do
+            [[ "$p" == "$ROOT/state.json" || "$p" == "$ROOT/journal/$id" || "$p" == "$ROOT/bootstrap.request" ]] || exit 1
+            if [[ "$p" == "$ROOT/bootstrap.request" ]]; then
+              [[ "$(git diff --cached --name-status -- "$p")" == $'D\t'"$p" && -f "$ROOT/state.json" ]] || exit 1
+            fi
+          done < <(git diff --cached --name-only)
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit --quiet -m "PB60 isolated research run $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+          # Bounded network activity. A CAS failure is a failed run, never overwrite/rebase.
+          timeout 25s git push --quiet origin "HEAD:refs/heads/$BRANCH"
+      - name: Preserve engine failure
+        if: steps.activate.outputs.active == 'true' && steps.engine.outputs.rc != '0'
+        run: exit 1
