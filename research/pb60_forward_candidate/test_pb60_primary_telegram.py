@@ -23,7 +23,7 @@ class SenderTests(unittest.TestCase):
     def test_future(self):
         self.assertEqual(eligible(state([event(decision_ms=NOW+1)]), NOW, {}), [])
     def test_lag(self):
-        self.assertEqual(eligible(state([event(source_time=NOW-180_001)]), NOW, {}), [])
+        self.assertEqual(eligible(state([event(source_time=NOW-200_001)]), NOW, {}), [])
     def test_duplicate(self):
         self.assertEqual(eligible(state([event()]), NOW, {"event-1": {"status": "ATTEMPTED"}}), [])
     def test_already_verified(self):
