@@ -1,10 +1,6 @@
 name: PB60 Primary Telegram Dry-Run Integration
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - '.github/workflows/pb60-primary-telegram-dryrun.yml'
-      - 'research/pb60_forward_candidate/**'
 permissions:
   contents: read
 concurrency:
