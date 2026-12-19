@@ -4,6 +4,8 @@ on:
     paths:
       - 'research/pb60_forward_candidate/pb60_primary_telegram.py'
       - 'research/pb60_forward_candidate/test_pb60_primary_telegram.py'
+      - 'research/pb60_forward_candidate/pb60_delivery_reservation.py'
+      - 'research/pb60_forward_candidate/test_pb60_delivery_reservation.py'
       - '.github/workflows/pb60-primary-telegram-tests.yml'
   workflow_dispatch:
 permissions:
@@ -18,4 +20,4 @@ jobs:
           persist-credentials: false
       - name: Run sender eligibility tests (no secrets, no Telegram)
         working-directory: research/pb60_forward_candidate
-        run: python3 -m unittest -v test_pb60_primary_telegram.py
+        run: python3 -m unittest -v test_pb60_primary_telegram.py test_pb60_delivery_reservation.py
