@@ -4,8 +4,7 @@ on:
   push:
     branches: [main]
     paths: [".github/workflows/b-reg-up60-forward.yml"]
-  schedule:
-    - cron: '15,22 * * * *'
+  # Automatic schedule paused until the data source is reachable from this runner.
   workflow_dispatch:
 permissions:
   contents: read
@@ -46,6 +45,22 @@ jobs:
           test "$(git hash-object "$dir/test_evaluator.py")" = '5b99d0aa2badc0088f3fe6788f33a1edef260d7c'
           test "$(git hash-object "$dir/fixture.json")" = 'ea2977d00cf1af413398386d39f2c1267b8ac5b1'
           (cd "$dir" && python3 -B -m unittest -q)
+      - name: Check public Binance endpoint availability
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import urllib.request, urllib.error
+          url = 'https://fapi.binance.com/futures/data/openInterestHist?symbol=ETHUSDT&period=15m&limit=17'
+          try:
+              with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent':'ObserverLadder/1.0'}), timeout=10) as res:
+                  print('Binance endpoint HTTP', res.status)
+          except urllib.error.HTTPError as e:
+              print('Binance endpoint HTTP', e.code)
+              raise SystemExit(1) from None
+          except OSError as e:
+              print('Binance endpoint network failure', type(e).__name__)
+              raise SystemExit(1) from None
+          PY
       - name: Capture fixed opportunities and verify due outcomes
         working-directory: private-storage
         shell: bash
