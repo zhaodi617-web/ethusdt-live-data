@@ -438,15 +438,12 @@ jobs:
                           elif not prediction_eligible(t,d['decided'],now()):status='LATE_DECISION'
                           else:
                               e=dict(t=t,target=d['target'],decision_ms=d['decided'],score=x['candidate_score'],quote=q,oi=d['oi'],spot=d['spot'],evidence=d['evidence'],
-                                  prediction_delivery=dict(status='CLAIMED_NO_RETRY',claim_id=uuid.uuid4().hex,claim_ms=now()))
+                                  prediction_delivery=dict(status='MUTED_BY_POLICY',policy='oi_r_cg60_new_predictions_muted_v1',muted_at_ms=now()))
                               state['events'][str(t)]=e;state['last_accepted']=t
                   state['last_slot']=slot
                   state['opportunities'].append([slot,status])
-                  # Durable claim and cursor precede the external request; never re-send a claim.
+                  # New predictions are research-only; preserve the frozen event and cursor.
                   if e is not None:
-                      store.save(state)
-                      if not prediction_eligible(e['t'],e['decision_ms'],now()):e['prediction_delivery']['status']='EXPIRED'
-                      else:e['prediction_delivery'].update(send(announce(e),bot,chat))
                       store.save(state)
               store.save(state)
           def main():
