@@ -1,0 +1,43 @@
+name: PB60 Primary Telegram Dry-Run Integration
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pb60-primary-telegram-dryrun
+  cancel-in-progress: false
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout candidate code
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Run all PB60 Telegram integration tests
+        working-directory: research/pb60_forward_candidate
+        run: python3 -m unittest -q test_pb60_primary_telegram.py test_pb60_delivery_reservation.py test_pb60_delivery_orchestrator.py
+      - name: Checkout isolated PB60 private forward ledger (read only)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: pb60-forward-ledger-v1
+          token: ${{ secrets.CG2_PC60_READ_TOKEN }}
+          path: pb60-forward-private
+          sparse-checkout: research/pb60_forward_v1
+          persist-credentials: false
+      - name: Checkout isolated private delivery ledger (read only)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: pb60-telegram-delivery-v1
+          token: ${{ secrets.CG2_PC60_READ_TOKEN }}
+          path: pb60-delivery-private
+          sparse-checkout: research/pb60_telegram_delivery_v1
+          persist-credentials: false
+      - name: Inspect actual fresh candidates without any network send
+        run: |
+          python3 research/pb60_forward_candidate/pb60_delivery_orchestrator.py \
+            --state pb60-forward-private/research/pb60_forward_v1/state.json \
+            --delivery-repo pb60-delivery-private

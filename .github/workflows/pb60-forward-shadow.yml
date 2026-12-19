@@ -144,7 +144,9 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit --quiet -m "PB60 isolated research run $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
           # Bounded network activity. A CAS failure is a failed run, never overwrite/rebase.
-          timeout 25s git push --quiet origin "HEAD:refs/heads/$BRANCH"
+          # Preserve bounded push, but allow for intermittent GitHub transport latency.
+          # Git exit 124 remains a visible failure; never force push or rebase.
+          timeout --signal=TERM --kill-after=5s 60s git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 push --quiet origin "HEAD:refs/heads/$BRANCH"
       - name: Preserve engine failure
         if: steps.activate.outputs.active == 'true' && steps.engine.outputs.rc != '0'
         run: exit 1
