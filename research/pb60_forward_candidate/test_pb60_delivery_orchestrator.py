@@ -56,5 +56,38 @@ class OrchestratorTests(unittest.TestCase):
                     self.assertEqual(run(self.state,self.root,send=True,now_ms=now),1)
                     network.assert_not_called()
 
+    def test_successful_reservation_sends_once(self):
+        now=1800000000000
+        event={"id":"1799999950000","status":"ACCEPT","outcome":"PENDING",
+               "source_time":now-50000,"decision_ms":now-20000,"source_reference":1500}
+        self.state.write_text(json.dumps({"version":VERSION,"telegram_enabled":False,"events":[event]}))
+        from unittest.mock import MagicMock
+        response=MagicMock()
+        response.__enter__.return_value=response
+        response.read.return_value=b'{"ok":true,"result":{"message_id":123}}'
+        with patch.dict("os.environ",{"PB60_PRIMARY_TELEGRAM_ENABLE":"YES",
+                                    "TELEGRAM_BOT_TOKEN":"test-only","TELEGRAM_CHAT_ID":"test-only"}):
+            with patch("pb60_delivery_orchestrator.reserve",return_value=True) as reservation:
+                with patch("pb60_delivery_orchestrator.urllib.request.urlopen",return_value=response) as network:
+                    self.assertEqual(run(self.state,self.root,send=True,now_ms=now),1)
+                    reservation.assert_called_once()
+                    network.assert_called_once()
+    def test_telegram_failure_does_not_reserve_again(self):
+        now=1800000000000
+        event={"id":"1799999950000","status":"ACCEPT","outcome":"PENDING",
+               "source_time":now-50000,"decision_ms":now-20000,"source_reference":1500}
+        self.state.write_text(json.dumps({"version":VERSION,"telegram_enabled":False,"events":[event]}))
+        from unittest.mock import MagicMock
+        response=MagicMock()
+        response.__enter__.return_value=response
+        response.read.return_value=b'{"ok":false}'
+        with patch.dict("os.environ",{"PB60_PRIMARY_TELEGRAM_ENABLE":"YES",
+                                    "TELEGRAM_BOT_TOKEN":"test-only","TELEGRAM_CHAT_ID":"test-only"}):
+            with patch("pb60_delivery_orchestrator.reserve",return_value=True) as reservation:
+                with patch("pb60_delivery_orchestrator.urllib.request.urlopen",return_value=response):
+                    with self.assertRaisesRegex(RuntimeError,"did not confirm"):
+                        run(self.state,self.root,send=True,now_ms=now)
+                    reservation.assert_called_once()
+
 if __name__=="__main__":
     unittest.main()
