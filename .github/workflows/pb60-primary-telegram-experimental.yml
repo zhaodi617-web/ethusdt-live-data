@@ -1,8 +1,12 @@
-# PB60 isolated experimental notification. Manual only; never triggered by PR.
+# PB60 isolated experimental notification. Trusted main or completed shadow only; never PR code.
 # Requires separate reviewed private delivery write token and primary bot secrets.
 name: PB60 Primary Telegram Experimental Delivery
 on:
   workflow_dispatch:
+  workflow_run:
+    workflows: ["V1-D-PB60 Forward Shadow"]
+    types: [completed]
+    branches: [main]
 permissions:
   contents: read
 concurrency:
@@ -10,7 +14,14 @@ concurrency:
   cancel-in-progress: false
 jobs:
   deliver:
-    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'zhaodi617-web/ethusdt-live-data' &&
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' ||
+       github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.workflow_id == 459794383 &&
+       github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     environment: pb60-experimental
