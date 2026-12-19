@@ -48,7 +48,7 @@ jobs:
         with:
           repository: zhaodi617-web/observer-ladder-private-data
           ref: pb60-telegram-delivery-v1
-          token: ${{ vars.PB60_PRIMARY_TELEGRAM_ENABLE == 'YES' && secrets.PB60_DELIVERY_WRITE_TOKEN || secrets.CG2_PC60_READ_TOKEN }}
+          token: ${{ vars.PB60_PRIMARY_TELEGRAM_ENABLE == 'PB60_APPROVED_20261219' && secrets.PB60_DELIVERY_WRITE_TOKEN || secrets.CG2_PC60_READ_TOKEN }}
           path: pb60-delivery-private
           sparse-checkout: research/pb60_telegram_delivery_v1
           persist-credentials: ${{ vars.PB60_PRIMARY_TELEGRAM_ENABLE == 'YES' }}
@@ -59,7 +59,7 @@ jobs:
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
       - name: Inspect fresh event and reserve before experimental delivery
         env:
-          PB60_PRIMARY_TELEGRAM_ENABLE: ${{ vars.PB60_PRIMARY_TELEGRAM_ENABLE }}
+          PB60_PRIMARY_TELEGRAM_ENABLE: ${{ vars.PB60_PRIMARY_TELEGRAM_ENABLE == 'PB60_APPROVED_20261219' && 'YES' || 'NO' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |
