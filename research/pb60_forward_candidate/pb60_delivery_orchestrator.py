@@ -16,6 +16,8 @@ def run(state_path, repo, send=False, now_ms=None):
     if ledger.get("version") != "pb60_delivery_1" or not isinstance(ledger.get("delivered"), dict):
         raise ValueError("invalid delivery ledger")
     events = eligible(state, now, ledger["delivered"])
+    if len(events) > 1:
+        raise RuntimeError("multiple candidates: refuse ambiguous delivery")
     print("PB60 fresh eligible:", len(events), "delivery_enabled:", send)
     if not send:
         return len(events)
@@ -25,9 +27,6 @@ def run(state_path, repo, send=False, now_ms=None):
     chat = os.environ.get("TELEGRAM_CHAT_ID")
     if not token or not chat:
         raise RuntimeError("primary Telegram credentials missing")
-    # Fail closed on multiple simultaneous fresh signals; operator review required.
-    if len(events) > 1:
-        raise RuntimeError("multiple candidates: refuse ambiguous delivery")
     for event in events:
         # CAS reservation must succeed remotely BEFORE contacting Telegram.
         if not reserve(repo, "pb60-telegram-delivery-v1", event["id"], now):
