@@ -1,18 +1,18 @@
 {
   "model": "observer_ladder_v2_paper_v0",
   "market": "OKX ETH-USDT-SWAP",
-  "observation_id": "1797686100000",
-  "generated_at_utc": "2026-12-19T13:40:55.659000+00:00",
-  "reference_candle_close_time": 1797687000000,
+  "observation_id": "1797687000000",
+  "generated_at_utc": "2026-12-19T13:45:56.352000+00:00",
+  "reference_candle_close_time": 1797687900000,
   "status": "WATCH",
   "direction": "UNCERTAIN",
-  "last_confirmed_15m_close": 1560.02,
-  "latest_ticker_price": 1558.34,
+  "last_confirmed_15m_close": 1559.04,
+  "latest_ticker_price": 1559.88,
   "prior_structure_low": 1551.44,
   "prior_structure_high": 1570.77,
-  "volume_ratio": 0.7084,
+  "volume_ratio": 1.2565,
   "h1_momentum_3h": -0.003107,
-  "oi_usd_snapshot": "1149224323.27630155843",
+  "oi_usd_snapshot": "1150046368.4095215436971",
   "funding_rate_snapshot": "0.0001000000000000",
   "paper_entry_at_closed_candle": null,
   "paper_invalidation_level": null,
@@ -20,7 +20,6 @@
   "paper_risk_distance_pct": null,
   "reasons": [],
   "counterevidence": [
-    "volume confirmation absent",
     "no new 15m structure breakout"
   ],
   "not_used_for_confirmation": [
