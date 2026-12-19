@@ -32,5 +32,29 @@ class OrchestratorTests(unittest.TestCase):
             self.assertEqual(run(self.state,self.root,now_ms=now),1)
             reservation.assert_not_called()
 
+    def test_reservation_failure_prevents_telegram(self):
+        now=1800000000000
+        event={"id":"1799999950000","status":"ACCEPT","outcome":"PENDING",
+               "source_time":now-50000,"decision_ms":now-20000,"source_reference":1500}
+        self.state.write_text(json.dumps({"version":VERSION,"telegram_enabled":False,"events":[event]}))
+        with patch.dict("os.environ",{"PB60_PRIMARY_TELEGRAM_ENABLE":"YES",
+                                    "TELEGRAM_BOT_TOKEN":"test-only","TELEGRAM_CHAT_ID":"test-only"}):
+            with patch("pb60_delivery_orchestrator.reserve",side_effect=RuntimeError("remote push failed")):
+                with patch("pb60_delivery_orchestrator.urllib.request.urlopen") as network:
+                    with self.assertRaisesRegex(RuntimeError,"remote push failed"):
+                        run(self.state,self.root,send=True,now_ms=now)
+                    network.assert_not_called()
+    def test_already_reserved_never_sends(self):
+        now=1800000000000
+        event={"id":"1799999950000","status":"ACCEPT","outcome":"PENDING",
+               "source_time":now-50000,"decision_ms":now-20000,"source_reference":1500}
+        self.state.write_text(json.dumps({"version":VERSION,"telegram_enabled":False,"events":[event]}))
+        with patch.dict("os.environ",{"PB60_PRIMARY_TELEGRAM_ENABLE":"YES",
+                                    "TELEGRAM_BOT_TOKEN":"test-only","TELEGRAM_CHAT_ID":"test-only"}):
+            with patch("pb60_delivery_orchestrator.reserve",return_value=False):
+                with patch("pb60_delivery_orchestrator.urllib.request.urlopen") as network:
+                    self.assertEqual(run(self.state,self.root,send=True,now_ms=now),1)
+                    network.assert_not_called()
+
 if __name__=="__main__":
     unittest.main()
