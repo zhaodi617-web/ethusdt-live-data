@@ -1,0 +1,84 @@
+# Independent review of existing CD-I data; no source scheduling changes, orders or Telegram.
+name: CD-I V1 Gate Paired Review
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/cd-i-v1gate-review.yml"]
+  workflow_dispatch:
+  schedule:
+    - cron: '28 * * * *'
+permissions:
+  contents: read
+concurrency:
+  group: cd-i-v1gate-review-v1
+  cancel-in-progress: false
+jobs:
+  review:
+    if: >-
+      github.repository == 'zhaodi617-web/ethusdt-live-data' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      vars.CG_STORAGE_AUTHORIZED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout isolated review branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: cd-i-v1gate-forward-review-v1
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: ledger
+          sparse-checkout: research/cd_i_v1gate_review_v1
+          persist-credentials: true
+      - name: Validate pinned reviewer and tests
+        working-directory: ledger
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git branch --show-current)" = 'cd-i-v1gate-forward-review-v1'
+          cd research/cd_i_v1gate_review_v1
+          test "$(git hash-object protocol.json)" = '4b7ac1a379b3800b35e0691117b15c0d04e12b48'
+          test "$(git hash-object review.py)" = '8d8cf90b5824e640013744b0d7c53fe8ade04a07'
+          test "$(git hash-object test_review.py)" = '01692731a6048f6b39761771816eb3f914636ac8'
+          python3 -B -m unittest -q
+      - name: Read existing private observations and price cache
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.CG2_PC60_READ_TOKEN }}
+          path: source
+          sparse-checkout: |
+            research/cg2_alert
+            research/cg2_cd_i_v1
+            research/advantage_portfolio_v1
+          persist-credentials: false
+      - name: Evaluate paired outcomes in isolated ledger
+        shell: bash
+        run: |
+          set -euo pipefail
+          export CD_SOURCE_COMMIT="$(git -C source rev-parse HEAD)"
+          dir=ledger/research/cd_i_v1gate_review_v1
+          if ! python3 -B "$dir/review.py" source/research "$dir" >"$RUNNER_TEMP/cd-i-v1gate.log" 2>&1; then
+            echo "Paired private review failed"
+            exit 1
+          fi
+          echo "Paired private review completed"
+      - name: Persist only isolated review results
+        working-directory: ledger
+        shell: bash
+        run: |
+          set -euo pipefail
+          branch=cd-i-v1gate-forward-review-v1
+          dir=research/cd_i_v1gate_review_v1
+          test "$(git branch --show-current)" = "$branch"
+          git add -- "$dir/state.json" "$dir/summary.json"
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "Record isolated CD-I paired review $GITHUB_RUN_ID" >/dev/null 2>&1
+          if ! git push origin "HEAD:refs/heads/$branch" >/dev/null 2>&1; then
+            echo "Isolated ledger persistence failed"
+            exit 1
+          fi
+          echo "Isolated ledger persisted"
