@@ -22,7 +22,6 @@ class ReservationTests(unittest.TestCase):
     @patch("pb60_delivery_reservation.git")
     def test_reserve_then_deduplicate(self, git):
         git.side_effect = lambda root, *args, **kwargs: (
-            "pb60-telegram-delivery-v1" if args[0] == "branch" else
             "" if args[0] == "status" else
             "abc" if args[0] == "rev-parse" else
             "abc\trefs/heads/pb60-telegram-delivery-v1" if args[0] == "ls-remote" else "")
