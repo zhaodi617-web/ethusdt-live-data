@@ -7,9 +7,7 @@ ambiguous delivery, preserving at-most-once attempts rather than guaranteed arri
 """
 import argparse
 import json
-import os
 import subprocess
-import tempfile
 from pathlib import Path
 
 VERSION = "pb60_delivery_1"
@@ -27,11 +25,10 @@ def reserve(root, branch, event_id, now_ms):
     if not (0 < now_ms < 10**14):
         raise ValueError("invalid time")
     root = Path(root)
-    if git(root, "branch", "--show-current") != branch:
-        raise ValueError("checkout is not on dedicated delivery branch")
+    # actions/checkout may leave a detached HEAD; validate the checked-out commit\n    # against the dedicated remote ref instead of requiring a local branch name.
     if git(root, "status", "--porcelain"):
         raise ValueError("dirty delivery checkout")
-    if git(root, "rev-parse", "HEAD") != git(root, "ls-remote", "origin", "refs/heads/" + branch).split()[0]:
+    remote = git(root, "ls-remote", "origin", "refs/heads/" + branch).split()\n    if len(remote) != 2 or remote[1] != "refs/heads/" + branch:\n        raise ValueError("dedicated delivery remote ref missing")\n    if git(root, "rev-parse", "HEAD") != remote[0]:
         raise ValueError("remote advanced; abort and re-evaluate")
     path = root / LEDGER
     if not path.exists():
