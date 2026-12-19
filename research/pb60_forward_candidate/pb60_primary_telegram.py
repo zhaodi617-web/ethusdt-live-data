@@ -6,7 +6,6 @@ not fetch private data, modify model scores, or run automatically.
 import argparse
 import json
 import os
-import sys
 import time
 import urllib.parse
 import urllib.request
@@ -62,6 +61,8 @@ def main():
         raise ValueError("invalid delivery ledger")
     now = int(time.time() * 1000)
     candidates = eligible(state, now, delivered)
+    if args.send and candidates:
+        raise RuntimeError("LIVE DELIVERY BLOCKED: no durable cross-run reservation/CAS; do not send")
     print(f"PB60 eligible fresh events: {len(candidates)}; send_enabled={args.send}")
     if not args.send:
         return
