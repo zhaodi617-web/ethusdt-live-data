@@ -48,6 +48,10 @@ def reserve(root, branch, event_id, now_ms):
     git(root, "commit", "-m", "Reserve PB60 Telegram event " + event_id)
     # Fast-forward push is compare-and-swap: concurrent winners cannot both reserve.
     git(root, "push", "origin", "HEAD:refs/heads/" + branch, timeout=65)
+    # Read back the remote tip. A successful push must be visible before delivery.
+    remote_after = git(root, "ls-remote", "origin", "refs/heads/" + branch).split()
+    if len(remote_after) != 2 or remote_after[0] != git(root, "rev-parse", "HEAD"):
+        raise RuntimeError("reservation push not confirmed by remote; no Telegram send")
     return True
 
 def main():
