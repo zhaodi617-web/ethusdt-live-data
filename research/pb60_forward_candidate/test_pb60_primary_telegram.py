@@ -34,6 +34,18 @@ class SenderTests(unittest.TestCase):
     def test_unexpected_source_flag(self):
         with self.assertRaises(ValueError):
             eligible({"version": VERSION, "telegram_enabled": True, "events": []}, NOW, {})
+    def test_duplicate_source_ids_fail_closed(self):
+        with self.assertRaisesRegex(ValueError, "duplicate event id"):
+            eligible(state([event(), event()]), NOW, {})
+    def test_malformed_timestamp_fail_closed(self):
+        with self.assertRaisesRegex(ValueError, "timestamps"):
+            eligible(state([event(decision_ms="not-a-time")]), NOW, {})
+    def test_invalid_source_reference_fail_closed(self):
+        with self.assertRaisesRegex(ValueError, "source reference"):
+            eligible(state([event(source_reference=-1)]), NOW, {})
+    def test_missing_events_fail_closed(self):
+        with self.assertRaisesRegex(ValueError, "events ledger"):
+            eligible({"version": VERSION, "telegram_enabled": False}, NOW, {})
     def test_message(self):
         self.assertIn("上涨专项", message(event()))
         self.assertIn("不是实盘买卖指令", message(event()))
