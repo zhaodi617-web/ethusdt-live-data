@@ -20,17 +20,29 @@ def eligible(state, now_ms, delivered):
         raise ValueError("PB60 version mismatch")
     if state.get("telegram_enabled") is not False:
         raise ValueError("unexpected source Telegram flag")
+    if not isinstance(state.get("events"), list):
+        raise ValueError("invalid events ledger")
     accepted = []
-    for event in state.get("events", []):
+    seen = set()
+    for event in state["events"]:
+        if not isinstance(event, dict) or not isinstance(event.get("id"), str):
+            raise ValueError("invalid event record")
+        if event["id"] in seen:
+            raise ValueError("duplicate event id in forward ledger")
+        seen.add(event["id"])
         if event.get("status") != "ACCEPT" or event.get("outcome", "PENDING") != "PENDING":
             continue
         eid = str(event["id"])
-        decision = int(event["decision_ms"])
-        source = int(event["source_time"])
+        decision = event.get("decision_ms")
+        source = event.get("source_time")
+        if type(decision) is not int or type(source) is not int:
+            raise ValueError("invalid event timestamps")
         if eid in delivered or not (0 <= now_ms - decision <= MAX_AGE_MS):
             continue
         if not (0 <= decision - source <= MAX_AGE_MS):
             continue
+        if type(event.get("source_reference")) not in (int, float) or not (0 < event["source_reference"] < 1e9):
+            raise ValueError("invalid source reference")
         accepted.append(event)
     return accepted
 
