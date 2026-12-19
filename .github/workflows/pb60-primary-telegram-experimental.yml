@@ -51,7 +51,7 @@ jobs:
           token: ${{ vars.PB60_PRIMARY_TELEGRAM_ENABLE == 'PB60_APPROVED_20261219' && secrets.PB60_DELIVERY_WRITE_TOKEN || secrets.CG2_PC60_READ_TOKEN }}
           path: pb60-delivery-private
           sparse-checkout: research/pb60_telegram_delivery_v1
-          persist-credentials: ${{ vars.PB60_PRIMARY_TELEGRAM_ENABLE == 'YES' }}
+          persist-credentials: ${{ vars.PB60_PRIMARY_TELEGRAM_ENABLE == 'PB60_APPROVED_20261219' }}
       - name: Configure isolated delivery commit identity
         working-directory: pb60-delivery-private
         run: |
