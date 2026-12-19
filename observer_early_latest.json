@@ -3,24 +3,23 @@
   "rule_version": "1.0_restored_2026_11_24",
   "exchange": "OKX",
   "symbol": "ETH-USDT-SWAP",
-  "prediction_time": 1797670857544,
-  "target_time": 1797674457544,
-  "reference_price": 1570.48,
+  "prediction_time": 1797674458035,
+  "target_time": 1797678058035,
+  "reference_price": 1566.1,
   "reference_type": "ticker_last",
-  "signal": "EARLY_DOWN",
-  "score": -2,
-  "momentum_15m": -0.004710124227939483,
-  "momentum_1h": -0.004710124227939483,
-  "volume_ratio": 1.5792841817274765,
-  "oi_change": -0.01449082520220868,
-  "funding_rate": 8.74303973639e-05,
+  "signal": "UNCERTAIN",
+  "score": 0,
+  "momentum_15m": -0.00019771543009494685,
+  "momentum_1h": -0.00019771543009494685,
+  "volume_ratio": 0.2882482053382303,
+  "oi_change": 0.013484926316350787,
+  "funding_rate": 0.0001,
   "support": 1556.0,
   "resistance": 1589.54,
-  "reasons": [
-    "15m downward momentum",
-    "1h downward momentum"
+  "reasons": [],
+  "counterevidence": [
+    "Weak recent volume"
   ],
-  "counterevidence": [],
   "status": "PENDING",
   "simulation_only": true
 }
