@@ -25,10 +25,14 @@ def reserve(root, branch, event_id, now_ms):
     if not (0 < now_ms < 10**14):
         raise ValueError("invalid time")
     root = Path(root)
-    # actions/checkout may leave a detached HEAD; validate the checked-out commit\n    # against the dedicated remote ref instead of requiring a local branch name.
+    # actions/checkout may leave a detached HEAD; validate the checked-out commit
+    # against the dedicated remote ref instead of requiring a local branch name.
     if git(root, "status", "--porcelain"):
         raise ValueError("dirty delivery checkout")
-    remote = git(root, "ls-remote", "origin", "refs/heads/" + branch).split()\n    if len(remote) != 2 or remote[1] != "refs/heads/" + branch:\n        raise ValueError("dedicated delivery remote ref missing")\n    if git(root, "rev-parse", "HEAD") != remote[0]:
+    remote = git(root, "ls-remote", "origin", "refs/heads/" + branch).split()
+    if len(remote) != 2 or remote[1] != "refs/heads/" + branch:
+        raise ValueError("dedicated delivery remote ref missing")
+    if git(root, "rev-parse", "HEAD") != remote[0]:
         raise ValueError("remote advanced; abort and re-evaluate")
     path = root / LEDGER
     if not path.exists():
