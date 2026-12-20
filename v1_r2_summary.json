@@ -1,12 +1,12 @@
 {
   "model": "observer_v1_r2_precision_gate_v0",
-  "generated_at_utc": "2026-12-20T00:56:38.493000+00:00",
+  "generated_at_utc": "2026-12-20T01:01:40.539000+00:00",
   "activated_at_utc": "2026-11-16T02:15:37.659000+00:00",
-  "opportunities_recorded": 813,
+  "opportunities_recorded": 814,
   "predictions_selected": 550,
   "watch": 85,
-  "abstains": 178,
-  "signal_coverage_pct": 67.65,
+  "abstains": 179,
+  "signal_coverage_pct": 67.57,
   "verified_selected_hit": 230,
   "verified_selected_miss": 260,
   "verified_selected_flat": 60,
@@ -14,7 +14,7 @@
   "source_v1r_on_same_selected_opportunities_hit": 230,
   "source_v1r_on_same_selected_opportunities_miss": 260,
   "selected_pending": 0,
-  "new_predictions": 0,
+  "new_predictions": 1,
   "new_verifications": 0,
   "warning": "Selection only: selected direction equals V1-R direction. This design cannot improve conditional accuracy versus V1-R on identical selected predictions; compare selected accuracy to V1-R full coverage and signal coverage. No net PnL."
 }
