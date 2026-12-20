@@ -1097,11 +1097,12 @@
       "telegram_message_id": 1706
     },
     "1797778858016": {
-      "status": "PENDING",
+      "status": "SENT",
       "queued_at_ms": 1797783358786,
-      "attempts": 1,
-      "last_attempt_at_ms": 1797783358786,
-      "last_error_type": "URLError"
+      "attempts": 2,
+      "last_attempt_at_ms": 1797783669612,
+      "sent_at_ms": 1797783670354,
+      "telegram_message_id": 1708
     }
   }
 }
