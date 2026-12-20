@@ -1,5 +1,5 @@
 {
-  "generated_at_utc": "2026-12-20T11:11:16.165000+00:00",
+  "generated_at_utc": "2026-12-20T11:16:18.421000+00:00",
   "activated_at_utc": "2026-11-17T05:05:56.136000+00:00",
   "version": "v0.0.1_predeclared",
   "variants": {
@@ -8,12 +8,12 @@
       "signals": 304,
       "watch": 291,
       "abstains": 203,
-      "hit": 141,
+      "hit": 142,
       "miss": 148,
       "flat": 14,
-      "pending": 1,
+      "pending": 0,
       "coverage_pct": 38.1,
-      "direction_hit_rate_pct": 48.79
+      "direction_hit_rate_pct": 48.97
     },
     "S-B": {
       "opportunities": 798,
@@ -41,6 +41,6 @@
     }
   },
   "new_predictions": 0,
-  "new_verifications": 0,
+  "new_verifications": 3,
   "warning": "Research only. Uses legacy first confirmed 15m close >= 60m target; no fills or net PnL."
 }
