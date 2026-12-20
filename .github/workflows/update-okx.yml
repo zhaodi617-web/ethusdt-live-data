@@ -275,10 +275,19 @@ jobs:
 
           pushed=false
 
+          # Bound the persistence transport only; preserve up to 12 fast retries.
+          deadline=$((SECONDS + 140))
           for attempt in $(seq 1 12); do
+            remaining=$((deadline - SECONDS))
+            if (( remaining <= 0 )); then break; fi
+            limit=$((remaining < 18 ? remaining : 18))
             echo "Push attempt: $attempt of 12"
 
-            git fetch origin main
+            if ! timeout --kill-after=2s "${limit}s" git fetch origin main; then
+              echo "Git fetch failed or timed out"
+              if (( SECONDS < deadline )); then sleep 2; fi
+              continue
+            fi
 
             if ! git rebase origin/main; then
               git rebase --abort || true
@@ -286,17 +295,20 @@ jobs:
               exit 1
             fi
 
-            if git push origin HEAD:main; then
+            remaining=$((deadline - SECONDS))
+            if (( remaining <= 0 )); then break; fi
+            limit=$((remaining < 18 ? remaining : 18))
+            if timeout --kill-after=2s "${limit}s" git push origin HEAD:main; then
               pushed=true
               break
             fi
 
-            echo "Concurrent repository update detected"
-            sleep 2
+            echo "Git push failed or timed out; retrying safely"
+            if (( SECONDS < deadline )); then sleep 2; fi
           done
 
           if [ "$pushed" != true ]; then
-            echo "Failed to persist after 12 attempts"
+            echo "Failed to persist within bounded retry budget"
             exit 1
           fi
 
