@@ -194,15 +194,22 @@ jobs:
           git add research/v1_momentum_audit/state.json
           if git diff --cached --quiet; then exit 0; fi
           git commit -m "Record isolated V1 momentum audit"
-          for attempt in $(seq 1 12); do
-            git fetch origin main
+          # Bound each network call so a stalled connection cannot consume the whole job.
+          for attempt in 1 2 3; do
+            if ! timeout --kill-after=2s 18s git fetch origin main; then
+              echo "Git fetch failed or timed out (attempt $attempt)"
+              sleep 2
+              continue
+            fi
             if ! git rebase origin/main; then
               git rebase --abort || true
               exit 1
             fi
-            if git push origin HEAD:main; then exit 0; fi
+            if timeout --kill-after=2s 18s git push origin HEAD:main; then exit 0; fi
+            echo "Git push failed or timed out (attempt $attempt)"
             sleep 2
           done
+          echo "Research state not persisted after bounded retries"
           exit 1
 
   adaptive_audit:
@@ -445,13 +452,20 @@ jobs:
           git add research/v1_adaptive_audit/state.json
           if git diff --cached --quiet; then exit 0; fi
           git commit -m "Record isolated V1 adaptive audit"
-          for attempt in $(seq 1 12); do
-            git fetch origin main
+          # Bound each network call so a stalled connection cannot consume the whole job.
+          for attempt in 1 2 3; do
+            if ! timeout --kill-after=2s 18s git fetch origin main; then
+              echo "Git fetch failed or timed out (attempt $attempt)"
+              sleep 2
+              continue
+            fi
             if ! git rebase origin/main; then
               git rebase --abort || true
               exit 1
             fi
-            if git push origin HEAD:main; then exit 0; fi
+            if timeout --kill-after=2s 18s git push origin HEAD:main; then exit 0; fi
+            echo "Git push failed or timed out (attempt $attempt)"
             sleep 2
           done
+          echo "Research state not persisted after bounded retries"
           exit 1
