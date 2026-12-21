@@ -1,0 +1,46 @@
+name: OKX AF Independent Source Probe
+on:
+  push:
+    branches: [okx-af-source-probe-20261221]
+    paths: [".github/workflows/okx-af-source-probe.yml"]
+permissions:
+  contents: read
+jobs:
+  probe:
+    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/okx-af-source-probe-20261221' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read four public OKX sources once
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json,time,urllib.request,urllib.parse,urllib.error,concurrent.futures
+          Q=300000
+          now=lambda:time.time_ns()//1000000
+          anchor=now()//Q*Q
+          spec={
+           'price':('/api/v5/market/candles',{'instId':'ETH-USDT-SWAP','bar':'5m','limit':'100'}),
+           'index':('/api/v5/market/index-candles',{'instId':'ETH-USDT','bar':'5m','limit':'100'}),
+           'oi':('/api/v5/rubik/stat/contracts/open-interest-history',{'instId':'ETH-USDT-SWAP','period':'5m','limit':'100'}),
+           'taker':('/api/v5/rubik/stat/taker-volume-contract',{'instId':'ETH-USDT-SWAP','period':'5m','unit':'0','limit':'100'})
+          }
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):return None
+          def run(item):
+              name,(path,args)=item
+              rec={'source':name,'path':path,'args':args,'anchor':anchor,'sent':now()}
+              try:
+                  url='https://www.okx.com'+path+'?'+urllib.parse.urlencode(args)
+                  req=urllib.request.Request(url,headers={'User-Agent':'ObserverLadderReadOnly/1.0','Accept':'application/json'})
+                  with urllib.request.build_opener(NoRedirect()).open(req,timeout=12) as resp:
+                      rec['http_status']=resp.status;rec['raw']=json.loads(resp.read(1000000))
+              except urllib.error.HTTPError as e:rec.update(http_status=e.code,error='HTTP_ERROR')
+              except Exception as e:rec['error']=type(e).__name__
+              rec['received']=now()
+              return rec
+          print('OKX_PROBE_START '+json.dumps({'anchor':anchor,'started':now(),'score_allowed':False,'telegram':False}),flush=True)
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as exe: rows=list(exe.map(run,spec.items()))
+          for r in rows: print('OKX_RECEIPT '+json.dumps(r,separators=(',',':'),ensure_ascii=False))
+          print('OKX_PROBE_END '+json.dumps({'finish':now(),'requests':len(rows),'telegram':False,'score_allowed':False}))
+          PY
