@@ -1,8 +1,11 @@
-# PB60 isolated experimental notification. Trusted main or completed shadow only; never PR code.
-# Requires separate reviewed private delivery write token and primary bot secrets.
+# PB60 experimental notifications paused 2026-12-22; research and read-only delivery checks retained.
+# During pause: no Telegram credentials, write token, or send argument.
 name: PB60 Primary Telegram Experimental Delivery
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/pb60-primary-telegram-experimental.yml"]
   workflow_run:
     workflows: ["V1-D-PB60 Forward Shadow"]
     types: [completed]
@@ -16,7 +19,7 @@ jobs:
   deliver:
     if: >-
       github.repository == 'zhaodi617-web/ethusdt-live-data' &&
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' ||
+      ((github.event_name == 'workflow_dispatch' || github.event_name == 'push') && github.ref == 'refs/heads/main' ||
        github.event_name == 'workflow_run' &&
        github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.workflow_id == 459794383 &&
@@ -48,29 +51,16 @@ jobs:
         with:
           repository: zhaodi617-web/observer-ladder-private-data
           ref: pb60-telegram-delivery-v1
-          token: ${{ vars.PB60_PRIMARY_TELEGRAM_ENABLE == 'PB60_APPROVED_20261219' && secrets.PB60_DELIVERY_WRITE_TOKEN || secrets.CG2_PC60_READ_TOKEN }}
+          token: ${{ secrets.CG2_PC60_READ_TOKEN }}
           path: pb60-delivery-private
           sparse-checkout: research/pb60_telegram_delivery_v1
-          persist-credentials: ${{ vars.PB60_PRIMARY_TELEGRAM_ENABLE == 'PB60_APPROVED_20261219' }}
-      - name: Configure isolated delivery commit identity
-        working-directory: pb60-delivery-private
-        run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-      - name: Inspect fresh event and reserve before experimental delivery
+          persist-credentials: false
+      - name: Read-only review of new candidates; delivery paused
         env:
-          PB60_PRIMARY_TELEGRAM_ENABLE: ${{ vars.PB60_PRIMARY_TELEGRAM_ENABLE == 'PB60_APPROVED_20261219' && 'YES' || 'NO' }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PB60_PRIMARY_TELEGRAM_ENABLE: 'NO'
         run: |
           set -euo pipefail
-          if [[ "$PB60_PRIMARY_TELEGRAM_ENABLE" != "YES" ]]; then
-            echo "PB60 experimental delivery disabled; dry-run only."
-            python3 research/pb60_forward_candidate/pb60_delivery_orchestrator.py \
-              --state pb60-forward-private/research/pb60_forward_v1/state.json \
-              --delivery-repo pb60-delivery-private
-          else
-            python3 research/pb60_forward_candidate/pb60_delivery_orchestrator.py \
-              --state pb60-forward-private/research/pb60_forward_v1/state.json \
-              --delivery-repo pb60-delivery-private --send
-          fi
+          echo "PB60 experimental delivery paused; dry-run only."
+          python3 research/pb60_forward_candidate/pb60_delivery_orchestrator.py \
+            --state pb60-forward-private/research/pb60_forward_v1/state.json \
+            --delivery-repo pb60-delivery-private
