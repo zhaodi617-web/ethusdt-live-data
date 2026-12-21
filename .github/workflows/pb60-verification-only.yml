@@ -1,0 +1,129 @@
+name: PB60 Verification Only
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/pb60-verification-only.yml"]
+  workflow_dispatch:
+  workflow_run:
+    workflows: ["V1-D-PB60 Forward Shadow"]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: pb60-verification-only-v1
+  cancel-in-progress: false
+jobs:
+  verify:
+    if: >-
+      github.repository == 'zhaodi617-web/ethusdt-live-data' &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.workflow_id == 459794383 &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: pb60-experimental
+    steps:
+      - name: Read frozen PB60 results
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: pb60-forward-ledger-v1
+          token: ${{ secrets.CG2_PC60_READ_TOKEN }}
+          path: source
+          sparse-checkout: research/pb60_forward_v1
+          persist-credentials: false
+      - name: Checkout isolated verification receipts
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: pb60-telegram-delivery-v1
+          token: ${{ secrets.PB60_DELIVERY_WRITE_TOKEN }}
+          path: delivery
+          sparse-checkout: research/pb60_telegram_delivery_v1
+          persist-credentials: true
+      - name: Send settled verification only for user confirmed IDs
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PBVERIFY'
+          import json, math, os, pathlib, subprocess, time, datetime, urllib.request, urllib.parse
+          IDS=("1797877556904","1797882656337")
+          BRANCH="pb60-telegram-delivery-v1"
+          REL="research/pb60_telegram_delivery_v1/verification_receipts.json"
+          def now(): return time.time_ns()//1000000
+          def stamp(t): return datetime.datetime.fromtimestamp(t/1000,datetime.timezone(datetime.timedelta(hours=6,minutes=30))).strftime("%Y-%m-%d %H:%M:%S UTC+06:30")
+          def git(root,*args): return subprocess.run(["git",*args],cwd=root,check=True,capture_output=True,text=True).stdout.strip()
+          def valid(e,t):
+              if e.get("id") not in IDS or e.get("status")!="ACCEPT" or e.get("outcome") not in ("HIT","MISS","FLAT"): return False
+              if not all(type(e.get(k)) in (int,float) and math.isfinite(e[k]) for k in ("entry_price","exit_price","gross_return","net_proxy","source_reference")): return False
+              if not all(type(e.get(k)) is int for k in ("target","source_time","decision_ms","verified_ms")): return False
+              if not (e["source_time"]==int(e["id"]) and e["target"]==e["source_time"]+3600000 and e["source_time"]<=e["decision_ms"]<e["target"]<=e["verified_ms"]<=t): return False
+              if min(e["entry_price"],e["exit_price"],e["source_reference"])<=0: return False
+              return abs(e["gross_return"]-(e["exit_price"]/e["entry_price"]-1))<1e-9 and abs(e["net_proxy"]-(e["gross_return"]-.001))<1e-9
+          def select(events,attempts,receipts,t):
+              selected=[]
+              for k in IDS:
+                  if k in receipts or attempts.get(k,{}).get("status")!="ATTEMPTED": continue
+                  matching=[e for e in events if e.get("id")==k]
+                  if len(matching)==1 and valid(matching[0],t): selected.append(matching[0])
+              return selected
+          def test():
+              t=int(IDS[0]);e=dict(id=IDS[0],status="ACCEPT",outcome="MISS",entry_price=100.,exit_price=99.,gross_return=-.01,net_proxy=-.011,source_reference=100.,source_time=t,decision_ms=t+1,target=t+3600000,verified_ms=t+3600001)
+              a={IDS[0]:{"status":"ATTEMPTED"}}; n=t+3600002
+              assert select([e],a,{},n)==[e]
+              assert not select([e],a,{IDS[0]:{}},n)
+              assert not select([e],{}, {},n)
+              assert not select([dict(e,outcome="PENDING")],a,{},n)
+              assert not select([e,e],a,{},n)
+              assert not select([e],a,{},t)
+              assert not select([dict(e,net_proxy=1.)],a,{},n)
+              print("7 receipt admission tests passed")
+          def persist(root,ledger):
+              p=root/REL; temp=p.with_suffix(".tmp");temp.write_text(json.dumps(ledger,ensure_ascii=False,sort_keys=True,allow_nan=False,indent=2)+"\n");os.replace(temp,p)
+              git(root,"add","--",REL)
+              if git(root,"diff","--cached","--name-only")!=REL: raise ValueError("unexpected paths")
+              git(root,"commit","-m","Record isolated PB60 verification receipt")
+              git(root,"push","origin","HEAD:refs/heads/"+BRANCH)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): return None
+          def send(e,token,chat):
+              labels={"HIT":"✅ 命中 HIT","MISS":"❌ 失败 MISS","FLAT":"➖ 中性 FLAT"}
+              msg="\n".join(["【PB60｜上涨专项｜60分钟核验补报】", "事件编号："+e["id"],"原方向：UP ↑","核验结果："+labels[e["outcome"]],"原参考价格：%.2f USDT"%e["source_reference"],"核验起始价：%.2f USDT"%e["entry_price"],"核验终点价：%.2f USDT"%e["exit_price"],"方向收益：%+.3f%%"%(100*e["gross_return"]),"扣0.10%%模拟成本：%+.3f%%"%(100*e["net_proxy"]),"原固定核验目标："+stamp(e["target"]),"账本核验完成："+stamp(e["verified_ms"]),"本消息为核验结果补报，不是新预测或交易指令。"])
+              t=now()
+              try:
+                  req=urllib.request.Request("https://api.telegram.org/bot"+token+"/sendMessage",data=urllib.parse.urlencode({"chat_id":chat,"text":msg}).encode(),method="POST")
+                  with urllib.request.build_opener(NoRedirect()).open(req,timeout=10) as r: j=json.load(r)
+                  m=j.get("result",{})
+                  if j.get("ok") is True and type(m.get("message_id")) is int and type(m.get("date")) is int and str(m.get("chat",{}).get("id"))==chat and m.get("text")==msg:
+                      return dict(status="ACK",message_id=m["message_id"],telegram_date_ms=m["date"]*1000,request_ms=t,finished_ms=now())
+              except Exception: pass
+              return dict(status="UNKNOWN_NO_RETRY",request_ms=t,finished_ms=now())
+          def main():
+              test()
+              base=pathlib.Path(os.environ["GITHUB_WORKSPACE"]); root=base/"delivery"; source=base/"source"
+              if git(root,"branch","--show-current")!=BRANCH: raise ValueError("wrong branch")
+              ledger=json.loads((root/REL).read_text()); attempts=json.loads((root/"research/pb60_telegram_delivery_v1/delivery.json").read_text())
+              audit=json.loads((source/"research/pb60_forward_v1/state.json").read_text())
+              if ledger.get("version")!="pb60_verification_receipts_v1" or set(ledger.get("allowed_ids",[]))!=set(IDS) or attempts.get("version")!="pb60_delivery_1" or audit.get("version")!="V1-D-PB60-shadow-1.0": raise ValueError("schema changed")
+              receipts=ledger["receipts"]; selected=select(audit["events"],attempts["delivered"],receipts,now())
+              if not selected: print("No unsent settled allowlisted result");return
+              token=os.environ.get("TELEGRAM_BOT_TOKEN","");chat=os.environ.get("TELEGRAM_CHAT_ID","")
+              if not token or not chat.lstrip("-").isdigit(): raise ValueError("credentials unavailable")
+              git(root,"config","user.name","github-actions[bot]");git(root,"config","user.email","41898282+github-actions[bot]@users.noreply.github.com")
+              for e in selected:
+                  k=e["id"]; receipts[k]=dict(status="RESERVED_NO_RETRY",reserved_ms=now(),outcome=e["outcome"],verified_ms=e["verified_ms"],source_commit=git(source,"rev-parse","HEAD"),run_id=os.environ["GITHUB_RUN_ID"])
+                  persist(root,ledger)
+                  receipts[k].update(send(e,token,chat));persist(root,ledger)
+              print("Verification-only processing complete; evidence retained privately")
+          try: main()
+          except Exception:
+              print("Verification-only guard failed; no prediction sent, no ambiguous retry")
+              raise SystemExit(1)
+          PBVERIFY
