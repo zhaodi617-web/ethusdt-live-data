@@ -194,20 +194,25 @@ jobs:
           git add research/v1_momentum_audit/state.json
           if git diff --cached --quiet; then exit 0; fi
           git commit -m "Record isolated V1 momentum audit"
-          # Bound each network call so a stalled connection cannot consume the whole job.
-          for attempt in 1 2 3; do
-            if ! timeout --kill-after=2s 18s git fetch origin main; then
+          # Shared main receives many concurrent research writes. Retry non-force
+          # pushes with jitter; preserve actual same-file conflicts as failures.
+          for attempt in 1 2 3 4 5 6 7; do
+            if [ "$attempt" -gt 1 ]; then sleep "$((1 + RANDOM % 6))"; fi
+            if ! timeout --kill-after=2s 12s git fetch origin main; then
               echo "Git fetch failed or timed out (attempt $attempt)"
-              sleep 2
               continue
+            fi
+            if git merge-base --is-ancestor HEAD origin/main; then
+              echo "Research commit already persisted"
+              exit 0
             fi
             if ! git rebase origin/main; then
               git rebase --abort || true
+              echo "Same-path conflict; refusing overwrite"
               exit 1
             fi
-            if timeout --kill-after=2s 18s git push origin HEAD:main; then exit 0; fi
-            echo "Git push failed or timed out (attempt $attempt)"
-            sleep 2
+            if timeout --kill-after=2s 12s git push origin HEAD:main; then exit 0; fi
+            echo "Git push contention or timeout (attempt $attempt)"
           done
           echo "Research state not persisted after bounded retries"
           exit 1
@@ -452,20 +457,25 @@ jobs:
           git add research/v1_adaptive_audit/state.json
           if git diff --cached --quiet; then exit 0; fi
           git commit -m "Record isolated V1 adaptive audit"
-          # Bound each network call so a stalled connection cannot consume the whole job.
-          for attempt in 1 2 3; do
-            if ! timeout --kill-after=2s 18s git fetch origin main; then
+          # Shared main receives many concurrent research writes. Retry non-force
+          # pushes with jitter; preserve actual same-file conflicts as failures.
+          for attempt in 1 2 3 4 5 6 7; do
+            if [ "$attempt" -gt 1 ]; then sleep "$((1 + RANDOM % 6))"; fi
+            if ! timeout --kill-after=2s 12s git fetch origin main; then
               echo "Git fetch failed or timed out (attempt $attempt)"
-              sleep 2
               continue
+            fi
+            if git merge-base --is-ancestor HEAD origin/main; then
+              echo "Research commit already persisted"
+              exit 0
             fi
             if ! git rebase origin/main; then
               git rebase --abort || true
+              echo "Same-path conflict; refusing overwrite"
               exit 1
             fi
-            if timeout --kill-after=2s 18s git push origin HEAD:main; then exit 0; fi
-            echo "Git push failed or timed out (attempt $attempt)"
-            sleep 2
+            if timeout --kill-after=2s 12s git push origin HEAD:main; then exit 0; fi
+            echo "Git push contention or timeout (attempt $attempt)"
           done
           echo "Research state not persisted after bounded retries"
           exit 1
