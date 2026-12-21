@@ -1,0 +1,56 @@
+name: AF-FAST-BASIS60 Telegram Connectivity Probe
+on:
+  push:
+    branches: [af-fast-telegram-probe-20261221]
+    paths: [".github/workflows/af-fast-telegram-probe.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: af-fast-telegram-probe-20261221
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/af-fast-telegram-probe-20261221' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Send one explicitly labeled non-prediction delivery test
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import os, re, json, time, urllib.request, urllib.error
+          token = os.environ.get('TELEGRAM_BOT_TOKEN','').strip()
+          chat_id = os.environ.get('TELEGRAM_CHAT_ID','').strip()
+          if not re.fullmatch(r'[0-9]+:[A-Za-z0-9_-]+',token) or not re.fullmatch(r'-?[0-9]+', chat_id):
+              print('BLOCKED_MISSING_OR_UNSUPPORTED_EXISTING_CREDENTIALS')
+              raise SystemExit(1)
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  return None
+          message = 'AF-FAST-BASIS60｜Telegram 通知链路测试\n这是一条非预测测试消息。自动前瞻尚未启动，不计分，不是交易指令。'
+          request = urllib.request.Request('https://api.telegram.org/bot'+token+'/sendMessage',
+                data=json.dumps({'chat_id':chat_id,'text':message},ensure_ascii=False).encode(),
+                headers={'Content-Type':'application/json'},method='POST')
+          print('TEST_REQUEST_STARTED_MS',time.time_ns()//1000000,flush=True)
+          try:
+              with urllib.request.build_opener(NoRedirect()).open(request,timeout=12) as response:
+                  body=json.loads(response.read(65536))
+          except urllib.error.HTTPError as exc:
+              print('HTTP_FAILURE',exc.code)
+              raise SystemExit(1) from None
+          except Exception:
+              print('DELIVERY_UNKNOWN_NO_RETRY')
+              raise SystemExit(1) from None
+          print('TEST_REQUEST_FINISHED_MS',time.time_ns()//1000000)
+          result=body.get('result',{}) if isinstance(body,dict) else {}
+          ack=(isinstance(body,dict) and body.get('ok') is True and isinstance(result,dict)
+               and type(result.get('message_id')) is int and result['message_id']>0
+               and isinstance(result.get('chat'),dict) and str(result['chat'].get('id'))==chat_id
+               and result.get('text')==message)
+          print('TELEGRAM_ACK_CONFIRMED' if ack else 'TELEGRAM_ACK_UNVERIFIED_NO_RETRY')
+          if not ack: raise SystemExit(1)
+          print('TEST_ONLY score_allowed=false live_predictions=false')
+          PY
