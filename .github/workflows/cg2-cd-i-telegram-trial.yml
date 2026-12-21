@@ -1,7 +1,7 @@
 name: CG2-CD-I Telegram Trial
 on:
   workflow_run:
-    workflows: ["CG2-CD-I Research Audit"]
+    workflows: ["CG2 Research Telegram", "CG2-CD-I Research Audit"]
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -20,12 +20,15 @@ jobs:
       github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
       vars.CG_STORAGE_AUTHORIZED == 'true' &&
       (github.event_name != 'workflow_run' ||
-       (github.event.workflow_run.workflow_id == 449380317 &&
-        github.event.workflow_run.conclusion == 'success' &&
+       (github.event.workflow_run.conclusion == 'success' &&
         github.event.workflow_run.head_branch == 'main' &&
         github.event.workflow_run.head_repository.full_name == github.repository &&
-        (github.event.workflow_run.path == '.github/workflows/cg2-cd-i-research-audit.yml' ||
-         github.event.workflow_run.path == '.github/workflows/cg2-cd-i-research-audit.yml@refs/heads/main')))
+        ((github.event.workflow_run.workflow_id == 449380317 &&
+          (github.event.workflow_run.path == '.github/workflows/cg2-cd-i-research-audit.yml' ||
+           github.event.workflow_run.path == '.github/workflows/cg2-cd-i-research-audit.yml@refs/heads/main')) ||
+         (github.event.workflow_run.workflow_id == 429551198 &&
+          (github.event.workflow_run.path == '.github/workflows/cg2-alert.yml' ||
+           github.event.workflow_run.path == '.github/workflows/cg2-alert.yml@refs/heads/main')))))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -37,7 +40,32 @@ jobs:
           token: ${{ secrets.CG2_PC60_READ_TOKEN }}
           path: source
           sparse-checkout: research/cg2_cd_i_v1
-          persist-credentials: false
+          persist-credentials: true
+      - name: Wait for the paired audit when directly triggered by CG2
+        if: github.event_name == 'workflow_run' && github.event.workflow_run.workflow_id == 429551198
+        working-directory: source
+        env:
+          UPSTREAM_COMPLETED: ${{ github.event.workflow_run.updated_at }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for i in 1 2 3 4 5 6; do
+            if git fetch --quiet --depth=1 origin main >/dev/null 2>&1 && git reset --hard FETCH_HEAD >/dev/null 2>&1; then
+              if python3 - <<'PY'
+          import datetime,json,os
+          cutoff=int(datetime.datetime.fromisoformat(os.environ['UPSTREAM_COMPLETED'].replace('Z','+00:00')).timestamp()*1000)
+          now=json.load(open('research/cg2_cd_i_v1/audit_state.json'))['summary']['now']
+          raise SystemExit(0 if now>=cutoff else 1)
+          PY
+              then
+                echo "Paired audit ready"
+                exit 0
+              fi
+            fi
+            if [ "$i" != 6 ]; then sleep 15; fi
+          done
+          echo "Paired audit unavailable within bounded wait"
+          exit 1
       - name: Checkout only isolated delivery ledger
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
