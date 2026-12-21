@@ -263,5 +263,25 @@ jobs:
           fi
 
           git commit -m "Update C Radar research ledger"
-          git pull --rebase origin main
-          git push origin HEAD:main
+          # Shared main receives many concurrent research writes. Retry non-force
+          # pushes with jitter; preserve actual same-file conflicts as failures.
+          for attempt in 1 2 3 4 5 6 7; do
+            if [ "$attempt" -gt 1 ]; then sleep "$((1 + RANDOM % 6))"; fi
+            if ! timeout --kill-after=2s 12s git fetch origin main; then
+              echo "Git fetch failed or timed out (attempt $attempt)"
+              continue
+            fi
+            if git merge-base --is-ancestor HEAD origin/main; then
+              echo "Research commit already persisted"
+              exit 0
+            fi
+            if ! git rebase origin/main; then
+              git rebase --abort || true
+              echo "Same-path conflict; refusing overwrite"
+              exit 1
+            fi
+            if timeout --kill-after=2s 12s git push origin HEAD:main; then exit 0; fi
+            echo "Git push contention or timeout (attempt $attempt)"
+          done
+          echo "Research state not persisted after bounded retries"
+          exit 1
