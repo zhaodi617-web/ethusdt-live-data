@@ -1,0 +1,55 @@
+name: OKX AF Independent Four-Day Audit
+on:
+  push:
+    branches: [okx-af-source-probe-20261221]
+    paths: [".github/workflows/okx-af-four-day-audit.yml"]
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.repository == 'zhaodi617-web/ethusdt-live-data' && github.ref == 'refs/heads/okx-af-source-probe-20261221' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Fixed historical read-only collection
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json,time,urllib.request,urllib.parse,urllib.error,concurrent.futures
+          Q=300000; END=1797833700000; START=END-1152*Q
+          spec={
+           'price':('/api/v5/market/candles',{'instId':'ETH-USDT-SWAP','bar':'5m','limit':'100'},'after'),
+           'index':('/api/v5/market/index-candles',{'instId':'ETH-USDT','bar':'5m','limit':'100'},'after'),
+           'oi':('/api/v5/rubik/stat/contracts/open-interest-history',{'instId':'ETH-USDT-SWAP','period':'5m','limit':'100'},'end'),
+           'taker':('/api/v5/rubik/stat/taker-volume-contract',{'instId':'ETH-USDT-SWAP','period':'5m','unit':'0','limit':'100'},'end')
+          }
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):return None
+          now=lambda:time.time_ns()//1000000
+          def collect(item):
+              name,(path,base,pagekey)=item
+              cursor=END
+              receipts=[]
+              for i in range(12):
+                  args={**base,pagekey:str(cursor)}
+                  row={'source':name,'page':i,'args':args,'sent':now()}
+                  try:
+                      url='https://www.okx.com'+path+'?'+urllib.parse.urlencode(args)
+                      req=urllib.request.Request(url,headers={'User-Agent':'ObserverLadderReadOnly/1.0','Accept':'application/json'})
+                      with urllib.request.build_opener(NoRedirect()).open(req,timeout=12) as resp:
+                          row['status']=resp.status;row['raw']=json.loads(resp.read(1000000))
+                  except urllib.error.HTTPError as e:row.update(status=e.code,error='HTTP_ERROR')
+                  except Exception as e:row['error']=type(e).__name__
+                  row['received']=now();receipts.append(row)
+                  data=row.get('raw',{}).get('data',[])
+                  if row.get('status')!=200 or row.get('raw',{}).get('code')!='0' or not data:break
+                  nxt=min(int(x[0]) for x in data)
+                  if nxt>=cursor or nxt<=START:break
+                  cursor=nxt;time.sleep(.55)
+              return receipts
+          print('OKX_AUDIT_START '+json.dumps({'start':START,'end_exclusive':END,'max_requests':48,'score_allowed':False,'telegram':False}))
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as exe: result=list(exe.map(collect,spec.items()))
+          for lane in result:
+              for r in lane: print('OKX_AUDIT_RECEIPT '+json.dumps(r,separators=(',',':')))
+          print('OKX_AUDIT_END '+json.dumps({'requests':sum(map(len,result)),'finished':now(),'score_allowed':False,'telegram':False}))
+          PY
