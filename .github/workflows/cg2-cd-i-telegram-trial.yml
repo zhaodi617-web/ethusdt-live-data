@@ -1,0 +1,161 @@
+name: CG2-CD-I Telegram Trial
+on:
+  workflow_run:
+    workflows: ["CG2-CD-I Research Audit"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [".github/workflows/cg2-cd-i-telegram-trial.yml"]
+permissions:
+  contents: read
+concurrency:
+  group: cg2-cd-i-telegram-trial-v1
+  cancel-in-progress: false
+jobs:
+  notify:
+    if: >-
+      github.repository == 'zhaodi617-web/ethusdt-live-data' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      vars.CG_STORAGE_AUTHORIZED == 'true' &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.workflow_id == 449380317 &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.path == '.github/workflows/cg2-cd-i-research-audit.yml' ||
+         github.event.workflow_run.path == '.github/workflows/cg2-cd-i-research-audit.yml@refs/heads/main')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Read frozen private audit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: main
+          token: ${{ secrets.CG2_PC60_READ_TOKEN }}
+          path: source
+          sparse-checkout: research/cg2_cd_i_v1
+          persist-credentials: false
+      - name: Checkout only isolated delivery ledger
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: zhaodi617-web/observer-ladder-private-data
+          ref: cg2-cd-i-telegram-trial-v1
+          token: ${{ secrets.PRIVATE_DATA_TOKEN }}
+          path: delivery
+          sparse-checkout: research/cg2_cd_i_telegram_trial_v1
+          persist-credentials: true
+      - name: Process authorized trial only
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'CDI_PY'
+          import datetime as dt, json, math, os, pathlib, subprocess, time, urllib.parse, urllib.request
+          VERSION="cdi-telegram-trial-v1"
+          BRANCH="cg2-cd-i-telegram-trial-v1"
+          REL="research/cg2_cd_i_telegram_trial_v1/state.json"
+          START=1797834600000
+          STOP=1800426600000
+          FRESH=300000
+          CAP=30
+          def clock(): return time.time_ns()//1000000
+          def utc(t): return dt.datetime.fromtimestamp(t/1000,dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+          def integer(x): return type(x) is int
+          def valid(k,e,now):
+              t=e.get("t"); f=e.get("first_seen"); target=e.get("target"); p=e.get("price")
+              return (e.get("id")==k and k.endswith(":-1:CONFIRMED") and e.get("decision")=="ACCEPT" and e.get("delivery") in ("MUTED","SENT")
+                  and integer(t) and integer(f) and integer(target) and START<=t<STOP and t<=f<=now and target==t+3600000
+                  and type(p) in (int,float) and math.isfinite(p) and p>0
+                  and e.get("v1",{}).get("signal") in ("EARLY_UP","UNCERTAIN")
+                  and e.get("cg1",{}).get("signal") in ("CG_UP","UNCERTAIN"))
+          def eligible(k,e,now):
+              return valid(k,e,now) and now<STOP and now<=e["t"]+FRESH and now<e["target"] and e.get("primary",{}).get("status")=="PENDING"
+          def test():
+              t=START+1000; k="test:-1:CONFIRMED"
+              e=dict(id=k,t=t,target=t+3600000,first_seen=t+30000,price=1500,decision="ACCEPT",delivery="MUTED",v1={"signal":"UNCERTAIN"},cg1={"signal":"CG_UP"},primary={"status":"PENDING"})
+              assert eligible(k,e,t+30000)
+              assert not eligible(k,e,t+FRESH+1)
+              assert not eligible(k,e,t+29999)
+              assert not eligible(k,dict(e,decision="REJECT"),t+30000)
+              assert not eligible(k,dict(e,t=START-1),t+30000)
+              assert not eligible(k,dict(e,primary={"status":"HIT"}),t+30000)
+              assert not eligible(k,dict(e,target=t+3600001),t+30000)
+              assert not eligible(k,dict(e,cg1={"signal":"CG_DOWN"}),t+30000)
+              assert not eligible(k,dict(e,price=float("nan")),t+30000)
+              assert not eligible("different",e,t+30000)
+              print("10 eligibility tests passed")
+          def git(root,*a):
+              return subprocess.run(["git",*a],cwd=root,check=True,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True).stdout.strip()
+          def persist(root,ledger):
+              path=root/REL
+              temp=path.with_suffix(".tmp")
+              temp.write_text(json.dumps(ledger,ensure_ascii=False,allow_nan=False,sort_keys=True,indent=2)+"\n")
+              os.replace(temp,path)
+              git(root,"add","--",REL)
+              if git(root,"diff","--cached","--name-only")!=REL: raise ValueError("unexpected staged path")
+              git(root,"commit","-m","Record isolated CD-I notification receipt")
+              git(root,"push","origin","HEAD:refs/heads/"+BRANCH)
+          def message(e,now):
+              return "\n".join(["CG2-CD-I｜独立下跌确认","【Telegram研究试用】","方向：↓ 偏下跌（ETH-USDT-SWAP）","编号：CDI-"+e["id"],"原预测："+utc(e["t"]),"原参考价格：%.2f USDT（非发送时成交价）"%e["price"],"V1："+e["v1"]["signal"]+"；CG1："+e["cg1"]["signal"],"固定核验："+utc(e["target"]),"发送准备："+utc(now),"小样本研究提醒，非交易指令；期限不重置。"])
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,*a,**kw): return None
+          def send(e,token,chat):
+              started=clock()
+              if started>e["t"]+FRESH or started>=STOP: return {"status":"EXPIRED_BEFORE_SEND","finished_ms":started}
+              msg=message(e,started)
+              try:
+                  body=urllib.parse.urlencode({"chat_id":chat,"text":msg}).encode()
+                  req=urllib.request.Request("https://api.telegram.org/bot"+token+"/sendMessage",data=body,method="POST")
+                  with urllib.request.build_opener(NoRedirect()).open(req,timeout=10) as r: obj=json.load(r)
+                  end=clock(); m=obj.get("result",{})
+                  if obj.get("ok") is True and integer(m.get("message_id")) and integer(m.get("date")) and str(m.get("chat",{}).get("id"))==chat and m.get("text")==msg:
+                      return {"status":"ACK" if end<=e["t"]+FRESH and m["date"]*1000<=e["t"]+FRESH else "ACK_LATE","message_id":m["message_id"],"telegram_date_ms":m["date"]*1000,"request_ms":started,"finished_ms":end}
+              except Exception: pass
+              return {"status":"UNKNOWN_NO_RETRY","request_ms":started,"finished_ms":clock()}
+          def main():
+              test()
+              root=pathlib.Path(os.environ["GITHUB_WORKSPACE"])/"delivery"
+              source=pathlib.Path(os.environ["GITHUB_WORKSPACE"])/"source"
+              if git(root,"branch","--show-current")!=BRANCH: raise ValueError("wrong ledger branch")
+              if git(source,"hash-object","research/cg2_cd_i_v1/protocol.json")!="1e5d672bc8b406fff9199569203ff2bc8d548ba2": raise ValueError("frozen source protocol changed")
+              ledger=json.loads((root/REL).read_text()); a=json.loads((source/"research/cg2_cd_i_v1/audit_state.json").read_text())
+              if ledger.get("version")!=VERSION or ledger.get("activation_ms")!=START or ledger.get("expiration_ms")!=STOP or ledger.get("max_attempts")!=CAP or ledger.get("freshness_ms")!=FRESH or not isinstance(ledger.get("entries"),dict): raise ValueError("invalid trial config")
+              if a["summary"].get("activation")!=1796968800000 or a["summary"].get("research_only") is not True or not isinstance(a.get("state"),dict): raise ValueError("invalid audit")
+              now=clock()
+              if not integer(a["summary"].get("now")) or a["summary"]["now"]>now: raise ValueError("invalid audit clock")
+              token=os.environ.get("TELEGRAM_BOT_TOKEN",""); chat=os.environ.get("TELEGRAM_CHAT_ID","")
+              if not token or not chat.lstrip("-").isdigit(): raise ValueError("missing or invalid Telegram config")
+              entries=ledger["entries"]
+              print("Source protocol, ledger schema, Telegram configuration presence verified")
+              if os.environ["GITHUB_EVENT_NAME"]!="workflow_run": print("DRY RUN: no send or ledger change"); return
+              if ledger.get("enabled") is not True or not START<=now<STOP: print("Trial inactive"); return
+              git(root,"config","user.name","github-actions[bot]")
+              git(root,"config","user.email","41898282+github-actions[bot]@users.noreply.github.com")
+              sha=git(source,"rev-parse","HEAD")
+              count=sum(1 for v in entries.values() if v.get("status") not in ("SKIP_LATE","SKIP_NOT_PENDING","SKIP_CAP"))
+              for k,e in sorted(a["state"].items(),key=lambda kv: kv[1].get("t",0)):
+                  now=clock()
+                  if k in entries or not valid(k,e,now): continue
+                  base={"signal_ms":e["t"],"target_ms":e["target"],"first_seen_ms":e["first_seen"],"source_commit":sha,"run_id":os.environ["GITHUB_RUN_ID"]}
+                  if not eligible(k,e,now):
+                      entries[k]=dict(base,status="SKIP_LATE" if now>e["t"]+FRESH else "SKIP_NOT_PENDING",recorded_ms=now)
+                      persist(root,ledger); continue
+                  if count>=CAP:
+                      entries[k]=dict(base,status="SKIP_CAP",recorded_ms=now); persist(root,ledger); continue
+                  entries[k]=dict(base,status="RESERVED_NO_RETRY",reserved_ms=now)
+                  persist(root,ledger)
+                  count+=1
+                  entries[k].update(send(e,token,chat))
+                  persist(root,ledger)
+              print("Trial evaluation completed; details retained only in private ledger")
+          if __name__=="__main__":
+              try: main()
+              except Exception:
+                  print("CD-I notification guard failed; no automatic retry")
+                  raise SystemExit(1)
+          CDI_PY
