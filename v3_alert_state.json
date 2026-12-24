@@ -1734,11 +1734,16 @@
       "created_ms": 1798101985811,
       "delivery": "MUTED",
       "id": "1798101000000",
+      "net_pnl": null,
+      "real_fill_confirmed": false,
       "recorded_ms": 1798102010523,
+      "result_delivery": "MUTED",
       "signal_quote": 1567.82,
-      "status": "WATCH",
+      "status": "TRIGGER_OBSERVED",
       "structure_low": 1537.6,
-      "threshold": 1567.3
+      "threshold": 1567.3,
+      "trigger_quote_price": 1567.98,
+      "trigger_quote_time": 1798103454671
     }
   }
 }
