@@ -1,10 +1,10 @@
 {
   "model": "v1_position_h1_shadow_v0",
-  "generated_at_utc": "2026-12-25T15:11:43.319903+00:00",
+  "generated_at_utc": "2026-12-25T15:16:49.574277+00:00",
   "prospective_down_signals": 385,
   "new_signals": 0,
-  "verified_signals": 383,
-  "new_verifications": 0,
+  "verified_signals": 384,
+  "new_verifications": 1,
   "by_zone": {
     "BOTTOM_20": {
       "hits": 44,
@@ -14,11 +14,11 @@
       "hit_rate_pct": 42.31
     },
     "MIDDLE_20_50": {
-      "hits": 75,
+      "hits": 76,
       "misses": 71,
       "flats": 9,
-      "n_directional": 146,
-      "hit_rate_pct": 51.37
+      "n_directional": 147,
+      "hit_rate_pct": 51.7
     },
     "UPPER_50": {
       "hits": 46,
@@ -36,11 +36,11 @@
     "hit_rate_pct": 42.31
   },
   "would_keep": {
-    "hits": 121,
+    "hits": 122,
     "misses": 138,
     "flats": 17,
-    "n_directional": 259,
-    "hit_rate_pct": 46.72
+    "n_directional": 260,
+    "hit_rate_pct": 46.92
   },
   "errors_avoided_if_filtered": 60,
   "correct_signals_missed_if_filtered": 44,
