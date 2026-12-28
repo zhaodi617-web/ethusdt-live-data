@@ -1,0 +1,19 @@
+name: Native Research Read-only Diagnostic
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Test frozen rules
+        working-directory: research/native_telegram_trial
+        run: python3 -m unittest -v test_rules.py
+      - name: Check live public data without sending
+        working-directory: research/native_telegram_trial
+        run: python3 collect.py
