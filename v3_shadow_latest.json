@@ -1,26 +1,26 @@
 {
   "model": "observer_v3_shadow_research_v0",
-  "observed_at_utc": "2026-12-31T03:56:19.439000+00:00",
-  "observation_id": "1798687800000",
-  "reference_closed_15m_end_utc": "2026-12-31T03:45:00+00:00",
+  "observed_at_utc": "2026-12-31T04:01:43.843000+00:00",
+  "observation_id": "1798688700000",
+  "reference_closed_15m_end_utc": "2026-12-31T04:00:00+00:00",
   "exchange": "OKX",
   "symbol": "ETH-USDT-SWAP",
-  "market_timestamp_ms": 1798689356370,
-  "ticker_snapshot": 1644.24,
-  "short_momentum_15m": 0.0022013,
+  "market_timestamp_ms": 1798689673369,
+  "ticker_snapshot": 1647.25,
+  "short_momentum_15m": 0.0004989,
   "nonoverlap_h1_background_3h": 0.033288,
-  "volume_ratio": 0.5201,
-  "structure_high_before_signal": 1653.18,
-  "structure_low_before_signal": 1632.77,
+  "volume_ratio": 0.3208,
+  "structure_high_before_signal": 1651.76,
+  "structure_low_before_signal": 1633.24,
   "status": "NO_QUALIFIED_LONG_WATCH",
   "conditions": {
-    "momentum": true,
+    "momentum": false,
     "volume": false,
     "structure": false,
     "confirmed_breakout": false
   },
   "paper_trigger_rule": "After signal generated, a future observed quote must cross above prior structure high; historical candle close is NOT assumed to be an executable entry",
-  "paper_trigger_threshold": 1653.18,
+  "paper_trigger_threshold": 1651.76,
   "fill_price": null,
   "trade_opened": false,
   "net_pnl": null,
@@ -34,7 +34,7 @@
   "simulation_only": true,
   "live_order_allowed": false,
   "archive_new_candles": {
-    "15m": 0,
-    "1h": 0
+    "15m": 1,
+    "1h": 1
   }
 }
