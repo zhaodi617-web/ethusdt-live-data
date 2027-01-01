@@ -2382,8 +2382,9 @@
       "delivery": "MUTED",
       "id": "1798796700000",
       "recorded_ms": 1798797700722,
+      "result_delivery": "MUTED",
       "signal_quote": 1611.27,
-      "status": "WATCH",
+      "status": "EXPIRED_NO_OBSERVED_CROSS",
       "structure_low": 1597.7,
       "threshold": 1610.89
     },
@@ -2391,11 +2392,16 @@
       "created_ms": 1798798568940,
       "delivery": "MUTED",
       "id": "1798797600000",
+      "net_pnl": null,
+      "real_fill_confirmed": false,
       "recorded_ms": 1798798592374,
+      "result_delivery": "MUTED",
       "signal_quote": 1613.49,
-      "status": "WATCH",
+      "status": "TRIGGER_OBSERVED",
       "structure_low": 1599.49,
-      "threshold": 1617.97
+      "threshold": 1617.97,
+      "trigger_quote_price": 1619.44,
+      "trigger_quote_time": 1798801251599
     }
   }
 }
